@@ -1,5 +1,17 @@
 # OpenVikings Remaster Changelog
 
+## 2026-11-08 · 17:55 CET
+
+Startup screens respond once per mouse press.
+
+- Holding the mouse button while continuing past a startup screen no longer skips the following intro movie.
+
+## 2026-11-08 · 12:14 CET
+
+Hero equipment is easier to inspect.
+
+- Heroes show their equipped weapon and armor in their selection window.
+
 ## 2026-11-06 · 02:18 CET
 
 Computer villages establish their essential workforce before assigning extra jobs.
@@ -30,13 +42,6 @@ Treasure chest visuals now update reliably beside rocks.
 
 - Fixed an original-game issue that left chests looking closed after collecting their reward when a nearby rock blocked their position.
 
-## 2026-10-29 · 22:33 CET
-
-Game launchers use the original executable names.
-
-- Cultures 2 uses `Cultures2.exe`.
-- EightWonders and Northland use `Game.exe`.
-
 ## 2026-10-22 · 18:57 CEST
 
 Computer villages manage construction and housing more effectively.
@@ -45,7 +50,6 @@ Computer villages manage construction and housing more effectively.
 - Small computer villages use one builder, leaving more villagers available for gathering and production.
 - Computer players use building materials already in their warehouses when planning construction.
 - Villagers trapped inside construction sites can walk out.
-- Reduced the size of the Egyptian headquarters pyramid.
 - Cultures 2 movies no longer require `binkw32.dll`, and music no longer requires the separate `gedx8musicdrv.dll`.
 
 ## 2026-10-21 · 19:58 CEST
