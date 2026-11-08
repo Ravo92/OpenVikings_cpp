@@ -1,17 +1,5 @@
 # OpenVikings Remaster Changelog
 
-## 2026-11-08 · 17:55 CET
-
-Startup screens respond once per mouse press.
-
-- Holding the mouse button while continuing past a startup screen no longer skips the following intro movie.
-
-## 2026-11-08 · 12:14 CET
-
-Hero equipment is easier to inspect.
-
-- Heroes show their equipped weapon and armor in their selection window.
-
 ## 2026-11-06 · 02:18 CET
 
 Computer villages establish their essential workforce before assigning extra jobs.
