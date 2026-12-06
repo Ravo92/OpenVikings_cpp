@@ -1371,6 +1371,12 @@
   <ItemGroup>
     <ClCompile Include="src\GouraudShader.cpp"><Filter>Core\Graphics</Filter></ClCompile>
     <ClInclude Include="src\GouraudShader.h"><Filter>Core\Graphics</Filter></ClInclude>
+	<ClCompile Include="src\HardwareTerrainRenderer.cpp"><Filter>Core\Graphics</Filter></ClCompile>
+	<ClInclude Include="src\HardwareTerrainRenderer.h"><Filter>Core\Graphics</Filter></ClInclude>
+	<ClCompile Include="src\HardwareBitmapRenderer.cpp"><Filter>Core\Graphics</Filter></ClCompile>
+	<ClCompile Include="src\HardwareSpriteRenderer.cpp"><Filter>Core\Graphics</Filter></ClCompile>
+	<ClInclude Include="src\HardwareBitmapRenderer.h"><Filter>Core\Graphics</Filter></ClInclude>
+	<ClInclude Include="src\HardwareSpriteRenderer.h"><Filter>Core\Graphics</Filter></ClInclude>
     <ClCompile Include="src\C2EngineGroundDrawing.cpp"><Filter>Engine\Display</Filter></ClCompile>
     <ClCompile Include="src\C2EngineMapTerrainAccess.cpp"><Filter>Engine\Map</Filter></ClCompile>
     <ClInclude Include="src\C2EngineMapTerrainAccess.h"><Filter>Engine\Map</Filter></ClInclude>

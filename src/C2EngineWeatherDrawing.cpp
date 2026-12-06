@@ -1,3 +1,4 @@
+#include "HardwareSpriteRenderer.h"
 #include "C2EngineDisplayAccess.h"
 #include "C2EngineLifetimeAccess.h"
 #include "C2EngineWeatherDrawing.h"
@@ -114,6 +115,8 @@ namespace NC2E2
 			return;
 		}
 
+		NRemaster::Rendering::FlushHardwareSprites(static_cast<const NXBasics::CBitmap*>(bitmap), __FUNCTION__);
+
 		auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 
 		for (std::int32_t remaining = count; remaining > 0; --remaining)
@@ -165,6 +168,8 @@ namespace NC2E2
 
 			return;
 		}
+
+		NRemaster::Rendering::FlushHardwareSprites(static_cast<const NXBasics::CBitmap*>(bitmap), __FUNCTION__);
 
 		auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 
@@ -224,6 +229,8 @@ namespace NC2E2
 
 			return;
 		}
+
+		NRemaster::Rendering::FlushHardwareSprites(static_cast<const NXBasics::CBitmap*>(bitmap), __FUNCTION__);
 
 		auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 

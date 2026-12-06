@@ -115,15 +115,17 @@ Logging is **off by default**. Without a logging option, the game creates no log
 
 | Option | File in the game root |
 | --- | --- |
-| `-log:network` | `logs/network.log` |
-| `-log:ai` | `logs/ai.jsonl` |
-| `-log:renderer` | `logs/renderer.log` |
+| `-log:network` | `logs/Network/<timestamp>.log` |
+| `-log:ai` | `logs/AI/<timestamp>.jsonl` |
+| `-log:renderer` | `logs/Renderer/<timestamp>.log` |
 
-Options can be combined, for example `-log:network -log:ai -log:renderer`. File paths are fixed. The game root is the working directory used for the original game data; set Visual Studio's **Working Directory** to that folder. Existing logs are appended to, with timestamps and run markers.
+Options can be combined, for example `-log:network -log:ai -log:renderer`. Logs are grouped by topic. Each filename uses the local start time in `YYYYMMDD_HHMMSS` format, for example `logs/Renderer/20261123_153045.log`. Files from the same run share the same timestamp. Set Visual Studio's **Working Directory** to the game root, which contains the original game data.
 
 AI logs record building plans and refusals, material requests, production, worker searches and assignments, family planning, recruitment, attack waves and failed routes. Snapshots include inventories, construction progress, workplaces, inhabitants, targets and pending commands. The renderer log records graphics initialization and errors, display/texture changes and periodic frame-rate summaries. Network logging records the existing protocol diagnostics.
 
-For a chest that still looks closed after giving its reward, start with `-log:renderer` before opening it. The log adds `chest_open_actor`, `chest_open_begin`, `chest_open_end` and `chest_draw` events with map coordinates, logical state, expected/actual graphics, configured frames and static-cache state. Draw observations follow the most recently opened chest and record changes per display and render pass. Reproduce the appearance, leave the chest visible briefly, then exit normally and include `logs/renderer.log` with the report. A submitted draw call does not by itself confirm visible pixels.
+Use `-gfx_render_info:1` to show render statistics in the upper-right corner. The panel updates four times per second and shows FPS, the latest frame time and the average and peak frame times for the sample. It also shows the actual world and HUD rendering paths, render and output dimensions, VSync and verification status. It works independently of `-log:renderer`.
+
+For a chest that still looks closed after giving its reward, start with `-log:renderer` before opening it. The log adds `chest_open_actor`, `chest_open_begin`, `chest_open_end` and `chest_draw` events with map coordinates, logical state, expected/actual graphics, configured frames and static-cache state. Draw observations follow the most recently opened chest and record changes per display and render pass. Reproduce the appearance, leave the chest visible briefly, then exit normally and include that run's file from `logs/Renderer/` with the report. A submitted draw call does not by itself confirm visible pixels.
 
 All categories share a background writer and an ordered queue. Accepted records are retained until written; normal shutdown stops the producers, drains the queue, flushes the files and joins the writer. Identical AI observations may be summarized with a repetition count; remaining summaries are saved at shutdown too. Logging does not change AI rules, savegames or synchronization. A sampled `no_progress_ticks` value is a diagnostic clue; resting and waiting can also be normal.
 

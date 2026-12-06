@@ -3,6 +3,14 @@
 #include <Windows.h>
 #include <cstdint>
 
+struct ID3D11ShaderResourceView;
+
+namespace NRemaster::Rendering
+{
+	class CTerrainRenderer;
+	class CSpriteRenderer;
+}
+
 namespace NXBasics
 {
 	class CBitmap;
@@ -21,6 +29,8 @@ namespace NXSys2DApp
 		bool SetDisplayMode(std::int32_t width, std::int32_t height, std::int32_t depth);
 		bool ToggleFullscreen();
 		void Update();
+		NRemaster::Rendering::CTerrainRenderer* GetTerrainRenderer();
+		NRemaster::Rendering::CSpriteRenderer* GetSpriteRenderer();
 		void BitmapToScreen(NXBasics::CBitmap* bitmap, std::int32_t x, std::int32_t y);
 		bool VideoFrameToScreen(const void* pixels, LONG pitch, std::int32_t width, std::int32_t height, std::uint32_t bits, std::uint32_t redMask, std::uint32_t greenMask, std::uint32_t blueMask);
 		void UpdateWindowPlacement();
@@ -102,6 +112,12 @@ namespace NXSys2DApp
 
 		bool IsMainWorldBitmap(const NXBasics::CBitmap* bitmap) const;
 
+		bool IsHardwareFrameBitmap(const NXBasics::CBitmap* bitmap) const
+		{
+
+			return bitmap != nullptr && bitmap == mHardwareFrameBitmap;
+		}
+
 		NXBasics::CBitmap* GetHudBitmap() const
 		{
 
@@ -116,8 +132,12 @@ namespace NXSys2DApp
 		bool CreateGraphics();
 		void ReleaseGraphics();
 		bool CreateFrameTexture();
+		void ResolveHardwareFrame() const;
+		bool CaptureHardwareFrame(NXBasics::CBitmap* bitmap);
+		ID3D11ShaderResourceView* ConvertHardwareBitmap(NXBasics::CBitmap* bitmap, bool hud);
 		bool ResizeTarget();
-		bool DrawHud();
+		bool DrawHud(ID3D11ShaderResourceView* image);
+		void DrawRenderInfo(const RECT& area, bool hardwareWorld, bool showHud, bool hardwareHud);
 		HWND mWindowHandle = nullptr;
 		std::int32_t mWidth = 0;
 		std::int32_t mHeight = 0;
@@ -131,6 +151,8 @@ namespace NXSys2DApp
 		NXBasics::CBitmap* mHudScratchBitmap = nullptr;
 		NXBasics::CBitmap* mWorldComposition = nullptr;
 		NXBasics::CBitmap* mMainWorldBitmap = nullptr;
+		NXBasics::CBitmap* mHardwareFrameBitmap = nullptr;
+		bool mHardwareFrame = false;
 		NXBasics::CBitmap* mVideoFrame = nullptr;
 		bool mVideoActive = false;
 		bool mPresentHud = false;
@@ -141,4 +163,5 @@ namespace NXSys2DApp
 
 	// Only the dedicated GUI plane uses its high byte as inverse coverage.
 	bool IsRemasterHudBitmap(const NXBasics::CBitmap* bitmap);
+	void CompositeHudPixel(std::uint32_t& background, std::uint32_t foreground);
 }

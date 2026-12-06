@@ -630,7 +630,13 @@ namespace NC2InGameGuiSelection
 				printGood(good, 0, false, good != 0 ? NC2Logic::StringAccess_GetGoodNamePtr(good, 1) : nullptr);
 
 				if (!NC2Logic::Human_IsJobHero(human))
+				{
 					Buttons(window).UpdateGfxButton(10029, 0, x + 78, y, 30, HumanString(62));
+				}
+				else
+				{
+					Buttons(window).RemoveButton(10029, 0);
+				}
 
 				y += 20;
 				printLabel(63);
@@ -638,7 +644,13 @@ namespace NC2InGameGuiSelection
 				printGood(armor, 0, false, armor != 0 ? NC2Logic::StringAccess_GetGoodNamePtr(armor, 1) : nullptr);
 
 				if (!NC2Logic::Human_IsJobHero(human))
+				{
 					Buttons(window).UpdateGfxButton(10030, 0, x + 78, y, 30, HumanString(65));
+				}
+				else
+				{
+					Buttons(window).RemoveButton(10030, 0);
+				}
 
 				y += 20;
 			}
@@ -705,6 +717,13 @@ namespace NC2InGameGuiSelection
 				}
 
 				y += 20;
+			}
+			else
+			{
+				for (std::uint32_t slot = 0; slot < 4; ++slot)
+				{
+					Buttons(window).RemoveButton(10033 + slot, 0);
+				}
 			}
 
 			l_SubTabs_OverwriteHeight(window, 4, y - section.y - 10);
@@ -1485,8 +1504,8 @@ namespace NC2InGameGuiSelection
 				if (human != nullptr)
 				{
 					Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::WorkTabEnabled, NC2Logic::Human_IsSexMale(human) && NC2Logic::Human_IsAgeAdult(human) && !NC2Logic::Human_IsJobHero(human) && !NC2Logic::Human_IsJobScout(human) && !NC2Logic::Human_IsJobTrader(human) && Read<std::uint32_t>(human, NC2Layout::HumanOffset::JobType) != 6);
-					// Native 00436A97 has no established semantic name yet.
-					Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::JobTabEnabled, NC2Logic::Human_UserControl_CanChooseJob(human) && !NC2Logic::Human_IsJobHero(human));
+					// Remaster: report hero equipment independently of job-selection permission.
+					Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::JobTabEnabled, NC2Logic::Human_IsJobHero(human) || NC2Logic::Human_UserControl_CanChooseJob(human));
 					Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::TraderTabEnabled, NC2Logic::Human_IsJobTrader(human));
 				}
 				else
@@ -1629,8 +1648,8 @@ namespace NC2InGameGuiSelection
 			Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::MilitaryTabEnabled, NC2Logic::Human_IsSexMale(human) && NC2Logic::Human_IsAgeAdult(human) && (NC2Logic::Human_IsJobHero(human) || NC2Logic::Human_IsJobSoldier(human)));
 			Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::WorkTabEnabled, NC2Logic::Human_IsSexMale(human) && NC2Logic::Human_IsAgeAdult(human) && !NC2Logic::Human_IsJobHero(human) && !NC2Logic::Human_IsJobScout(human) && !NC2Logic::Human_IsJobTrader(human) && Read<std::uint32_t>(human, NC2Layout::HumanOffset::JobType) != 6);
 			Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::ExperienceTabEnabled, NC2Logic::Human_IsSexMale(human) && NC2Logic::Human_IsAgeAdult(human) && !NC2Logic::Human_IsJobHero(human));
-			// Native 00436A97: inspect the enable byte and the Odin exception.
-			Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::JobTabEnabled, NC2Logic::Human_UserControl_CanChooseJob(human) && !NC2Logic::Human_IsJobHero(human));
+			// Remaster: report hero equipment independently of job-selection permission.
+			Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::JobTabEnabled, NC2Logic::Human_IsJobHero(human) || NC2Logic::Human_UserControl_CanChooseJob(human));
 			Write<std::uint8_t>(window, NC2Layout::SingleHumanWindowOffset::TraderTabEnabled, NC2Logic::Human_IsJobTrader(human));
 		}
 

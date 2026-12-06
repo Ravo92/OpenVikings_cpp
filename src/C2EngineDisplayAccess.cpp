@@ -1,3 +1,4 @@
+#include "HardwareSpriteRenderer.h"
 #include "ApplicationGlobals.h"
 #include "C2E2LevelOfDetailManager.h"
 #include "C2EngineDisplayAccess.h"
@@ -1568,8 +1569,19 @@ namespace NC2E2
 		auto* source = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::StaticBitmap);
 		const std::int32_t x = Display_ReadField<std::int32_t>(display, NC2Layout::EngineDisplayOffset::StaticBitmapX);
 		const std::int32_t y = Display_ReadField<std::int32_t>(display, NC2Layout::EngineDisplayOffset::StaticBitmapY);
-		const std::int32_t remainingWidth = NXBasics::Runtime_TimeSigned32(Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth) - static_cast<std::uint32_t>(x));
-		const std::int32_t remainingHeight = NXBasics::Runtime_TimeSigned32(Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight) - static_cast<std::uint32_t>(y));
+		const auto width = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth);
+		const auto height = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight);
+		auto* drawing = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
+		const bool zoomDrawing = drawing != Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
+
+		if (NRemaster::Rendering::TryCopyHardwareWrappedBitmap(source, drawing, NXBasics::SRectangle(x, y, NXBasics::Runtime_TimeSigned32(width), NXBasics::Runtime_TimeSigned32(height)), zoomDrawing))
+		{
+
+			return;
+		}
+
+		const std::int32_t remainingWidth = NXBasics::Runtime_TimeSigned32(width - static_cast<std::uint32_t>(x));
+		const std::int32_t remainingHeight = NXBasics::Runtime_TimeSigned32(height - static_cast<std::uint32_t>(y));
 
 		NXBasics::CBitmap bottomRight(source, NXBasics::SRectangle(x, y, remainingWidth, remainingHeight));
 		bottomRight.CopyIntoBitmap(Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap), 0, 0);
@@ -1699,6 +1711,8 @@ namespace NC2E2
 	// Original function: FUN_004910c5; l_DE_DrawForeground.
 	static void Display_DrawForeground(void* display)
 	{
+		NRemaster::Rendering::CSpritePass hardwareSprites(Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap));
+
 		DrawAtom_FishManager_DoDraw(display);
 
 		if ((Display_ReadField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags) & 2u) != 0)

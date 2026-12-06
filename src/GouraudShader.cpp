@@ -1,6 +1,8 @@
+#include "HardwareSpriteRenderer.h"
 #include "C2LifetimeAccess.h"
 #include "C2ObjectLayout.h"
 #include "GouraudShader.h"
+#include "HardwareTerrainRenderer.h"
 #include "XBitmap.h"
 #include "XPalette.h"
 #include "XPixelFormatConverter.h"
@@ -64,18 +66,7 @@ namespace NToolGouraudShader
 
 		// Complete shared Windows scanline region, 00555118..00568357.
 		// Attribute pairs are interleaved in the original 0x38-byte row.
-		struct SOriginalScanline
-		{
-			I x, width;
-
-			struct SAttribute
-			{
-				I value, delta;
-			} attributes[6];
-		};
-
-		SOriginalScanline gScanlines[1400]{ };
-		static_assert(sizeof(SOriginalScanline) == 56);
+		SScanline gScanlines[1400]{ };
 
 		struct SEdge
 		{
@@ -146,8 +137,14 @@ namespace NToolGouraudShader
 
 		// Remaster: retain scalar vertex-color arithmetic and use SSE2 for packed shading.
 		template <bool vertexColor, bool alpha, bool simd>
-		void Shade(CGouraudShader& shader)
+		void Shade(CGouraudShader& shader, const SScanline* rows = gScanlines, bool allowHardware = true)
 		{
+			if (allowHardware && NRemaster::Rendering::SubmitHardwareTerrain(shader, rows, (vertexColor ? 1u : 0u) | (alpha ? 2u : 0u) | (simd ? 4u : 0u)))
+			{
+
+				return;
+			}
+
 			const void* converter = NXBasics::g32BitPixelConverter;
 			U masks[3], leftShifts[3];
 
@@ -160,13 +157,15 @@ namespace NToolGouraudShader
 					leftShifts[i] = i == 0 ? 0 : Read<U>(converter, NC2Layout::TrueColorConverterOffset::RedLeftShift + channel * NC2Layout::RecordSize::PixelChannelValue32);
 				}
 
+			NRemaster::Rendering::FlushHardwareSprites(shader.bitmap, __FUNCTION__);
+
 			auto* storage = Read<std::byte*>(shader.bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 			const I pitch = Read<I>(shader.bitmap, NC2Layout::BitmapStorageOffset::RowPixelCount);
 			const auto* colors = shader.palette->GetColorData();
 
 			for (I index = shader.skipRows; index < shader.height; ++index)
 			{
-				const auto& row = gScanlines[index];
+				const auto& row = rows[index];
 
 				if (row.width <= 0)
 					continue;
@@ -270,6 +269,31 @@ namespace NToolGouraudShader
 						}
 				}
 			}
+		}
+	}
+
+	void ShadeSoftwarePrepared(CGouraudShader& shader, const SScanline* rows, U mode)
+	{
+		switch (mode)
+		{
+			case 0:
+				Shade<false, false, false>(shader, rows, false);
+				break;
+			case 1:
+				Shade<true, false, false>(shader, rows, false);
+				break;
+			case 2:
+				Shade<false, true, false>(shader, rows, false);
+				break;
+			case 3:
+				Shade<true, true, false>(shader, rows, false);
+				break;
+			case 4:
+				Shade<false, false, true>(shader, rows, false);
+				break;
+			case 6:
+				Shade<false, true, true>(shader, rows, false);
+				break;
 		}
 	}
 

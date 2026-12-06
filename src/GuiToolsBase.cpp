@@ -11,6 +11,7 @@
 #include "C2StringIO.h"
 #include "GameProfile.h"
 #include "GuiToolsBase.h"
+#include "HardwareSpriteRenderer.h"
 #include "MasterPropertyManager.h"
 #include "XBasicTypes.h"
 #include "XBitmap.h"
@@ -206,31 +207,34 @@ namespace NC2GuiToolsBase
 		auto* edgePalette = guiResources.backgroundPalette;
 		const std::uint32_t edgeId = mode == 1 ? 5u : 13u;
 
-		std::uint32_t position = 0;
-
-		while (signedValue(position) < bitmap->GetRectangle().width)
 		{
-			NXBasics::BobManager_PrintBob(bobManager, edgeId, bitmap, signedValue(position), 0, edgePalette);
+			const NRemaster::Rendering::CSpritePass edges(bitmap, false);
+			std::uint32_t position = 0;
 
-			const std::int32_t bottom = signedValue(static_cast<std::uint32_t>(bitmap->GetRectangle().height) - 2u);
+			while (signedValue(position) < bitmap->GetRectangle().width)
+			{
+				NXBasics::BobManager_PrintBob(bobManager, edgeId, bitmap, signedValue(position), 0, edgePalette);
 
-			NXBasics::BobManager_PrintBob(bobManager, edgeId + 2u, bitmap, signedValue(position), bottom, edgePalette);
+				const std::int32_t bottom = signedValue(static_cast<std::uint32_t>(bitmap->GetRectangle().height) - 2u);
 
-			position += bobDimension(bobManager, edgeId, 8);
-		}
+				NXBasics::BobManager_PrintBob(bobManager, edgeId + 2u, bitmap, signedValue(position), bottom, edgePalette);
 
-		position = 0;
+				position += bobDimension(bobManager, edgeId, 8);
+			}
 
-		while (signedValue(position) < bitmap->GetRectangle().height)
-		{
-			NXBasics::BobManager_PrintBob(bobManager, edgeId + 1u, bitmap, 0, signedValue(position), edgePalette);
+			position = 0;
 
-			const std::int32_t right = signedValue(static_cast<std::uint32_t>(bitmap->GetRectangle().width) - 2u);
+			while (signedValue(position) < bitmap->GetRectangle().height)
+			{
+				NXBasics::BobManager_PrintBob(bobManager, edgeId + 1u, bitmap, 0, signedValue(position), edgePalette);
 
-			NXBasics::BobManager_PrintBob(bobManager, edgeId + 3u, bitmap, right, signedValue(position), edgePalette);
+				const std::int32_t right = signedValue(static_cast<std::uint32_t>(bitmap->GetRectangle().width) - 2u);
 
-			// The original always takes the vertical step from Bob 6.
-			position += bobDimension(bobManager, 6, 12);
+				NXBasics::BobManager_PrintBob(bobManager, edgeId + 3u, bitmap, right, signedValue(position), edgePalette);
+
+				// The original always takes the vertical step from Bob 6.
+				position += bobDimension(bobManager, 6, 12);
+			}
 		}
 
 		auto* cornerPalette = guiResources.framePalette;
@@ -260,6 +264,7 @@ namespace NC2GuiToolsBase
 			cornerId = 21;
 		}
 
+		const NRemaster::Rendering::CSpritePass corners(destination, false);
 		NXBasics::BobManager_PrintBobUsingTransparency(bobManager, cornerId, destination, signedValue(sourceX), signedValue(sourceY), cornerPalette);
 
 		std::uint32_t right = sourceX + static_cast<std::uint32_t>(bitmap->GetRectangle().width) - 1u;
@@ -601,6 +606,8 @@ namespace NC2GuiToolsBase
 
 			if (NXBasics::Font_TryLegacyText(font, run.c_str(), legacy))
 			{
+				const NRemaster::Rendering::CSpritePass glyphs(bitmap, false);
+
 				for (const auto byte : legacy)
 				{
 					const auto value = static_cast<std::uint8_t>(byte);

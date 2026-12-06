@@ -12,6 +12,7 @@
 #include "GuiListBoxElementAccess.h"
 #include "GuiTextToolElementAccess.h"
 #include "GuiToolsBase.h"
+#include "HardwareSpriteRenderer.h"
 #include "MainMenuGuiManager.h"
 #include "MainMenuGuiManager_Access.h"
 #include "NetworkShutdown.h"
@@ -109,6 +110,8 @@ namespace NRemaster::GameSetup::Menu
 			separator.red /= 3;
 			separator.green /= 3;
 			separator.blue /= 3;
+
+			const NRemaster::Rendering::CSpritePass details(bitmap, false, true);
 
 			for (std::int32_t y = 3; y < height - 3; ++y)
 			{

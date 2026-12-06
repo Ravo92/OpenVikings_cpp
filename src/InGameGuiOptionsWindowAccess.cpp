@@ -3,6 +3,8 @@
 #include "C2CleanMapsManager.h"
 #include "C2E2AmbientSoundManagerAccess.h"
 #include "C2E2LevelOfDetailManager.h"
+#include "C2EngineDisplayManager.h"
+#include "HardwareTerrainRenderer.h"
 #include "C2EngineDisplayAccess.h"
 #include "C2EngineLifetimeAccess.h"
 #include "C2GameControlNetwork.h"
@@ -305,6 +307,10 @@ namespace NC2InGameGuiMiscWindows
 				const bool softwareMouse = Read<std::uint8_t>(manager, NC2Layout::InGameGuiManagerOffset::SoftwareMouse) != 0;
 				button({ 4, 348, 244, 18 }, 0x3E, SwitchIds::OptionsWindowCommand::SoftwareMouse, true, softwareMouse);
 				button({ 250, 348, 244, 18 }, 0x3F, SwitchIds::OptionsWindowCommand::HardwareMouse, true, !softwareMouse);
+				text({ 4, 372, 458, 14 }, 0, "Renderer");
+				const bool hardwareRenderer = NRemaster::Rendering::IsHardwareRendererSelected();
+				button({ 4, 388, 228, 18 }, 0, SwitchIds::OptionsWindowCommand::HardwareRenderer, true, hardwareRenderer, "Hardware");
+				button({ 234, 388, 228, 18 }, 0, SwitchIds::OptionsWindowCommand::SoftwareRenderer, true, !hardwareRenderer, "Software");
 				break;
 			}
 			case SwitchIds::OptionsPage::Sound:
@@ -569,6 +575,15 @@ namespace NC2InGameGuiMiscWindows
 
 		switch (command)
 		{
+			case SwitchIds::OptionsWindowCommand::HardwareRenderer:
+			case SwitchIds::OptionsWindowCommand::SoftwareRenderer:
+				properties->Property_Add("gfx_renderer", true, command == SwitchIds::OptionsWindowCommand::HardwareRenderer ? 1 : 0, nullptr);
+				properties->Options_Save_InGame();
+
+				if (NC2E2::C2DEngineDisplayManager::sTheObjectPtr != nullptr)
+					NC2E2::C2DEngineDisplayManager::sTheObjectPtr->InformThatStaticMapChanged();
+
+				break;
 			case SwitchIds::OptionsWindowCommand::UpdateGameSpeed:
 				update = Read<std::uint32_t>(window, NC2Layout::OptionsWindowOffset::SpeedComparisonValue) != NXBasics::IntegerRange::UInt32Maximum && Read<std::uint32_t>(window, NC2Layout::OptionsWindowOffset::SpeedComparisonValue) != static_cast<std::uint32_t>(NXBasics::Runtime_TruncateDoubleToInt64(NC2Logic::gGameTime.speed));
 				break;

@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <deque>
 #include <filesystem>
 #include <io.h>
@@ -19,7 +20,14 @@ namespace NRemaster::Logging
 	namespace
 	{
 		constexpr std::size_t CategoryCount = static_cast<std::size_t>(ECategory::Count);
-		constexpr std::array<const wchar_t*, CategoryCount> Filenames{ L"network.log", L"ai.jsonl", L"renderer.log" };
+
+		struct SCategoryFile
+		{
+			const wchar_t* directory;
+			const wchar_t* extension;
+		};
+
+		constexpr std::array<SCategoryFile, CategoryCount> CategoryFiles{ SCategoryFile{ L"Network", L".log" }, SCategoryFile{ L"AI", L".jsonl" }, SCategoryFile{ L"Renderer", L".log" } };
 
 		struct SRecord
 		{
@@ -37,6 +45,7 @@ namespace NRemaster::Logging
 			// Opt-in diagnostics retain every accepted entry; there is no overflow/drop policy.
 			std::deque<SRecord> queue;
 			std::filesystem::path directory;
+			SYSTEMTIME started{ };
 			std::thread writer;
 			std::uint64_t sequence = 0;
 			bool accepting = false;
@@ -137,6 +146,20 @@ namespace NRemaster::Logging
 			}
 		}
 
+		std::filesystem::path CreateLogPath(const SLogger& log, std::size_t category)
+		{
+			const auto& file = CategoryFiles[category];
+			const auto directory = log.directory / file.directory;
+			std::filesystem::create_directories(directory);
+			const auto& time = log.started;
+			std::array<wchar_t, 64> name{ };
+
+			if (std::swprintf(name.data(), name.size(), L"%04u%02u%02u_%02u%02u%02u%ls", static_cast<unsigned>(time.wYear), static_cast<unsigned>(time.wMonth), static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour), static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond), file.extension) < 0)
+				throw 0;
+
+			return directory / name.data();
+		}
+
 		void Run() noexcept
 		{
 			auto& log = Log();
@@ -167,8 +190,7 @@ namespace NRemaster::Logging
 
 						if (files[index] == nullptr)
 						{
-							std::filesystem::create_directories(log.directory);
-							files[index] = _wfopen((log.directory / Filenames[index]).c_str(), L"ab");
+							files[index] = _wfopen(CreateLogPath(log, index).c_str(), L"ab");
 
 							if (files[index] == nullptr)
 								throw 0;
@@ -237,6 +259,7 @@ namespace NRemaster::Logging
 			}
 
 			log.directory = std::filesystem::current_path() / L"logs";
+			GetLocalTime(&log.started);
 			log.accepting = true;
 			log.sequence = 0;
 			log.categories.store(categories);

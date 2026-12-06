@@ -547,6 +547,12 @@
       <DebugInformationFormat Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">ProgramDatabase</DebugInformationFormat>
     </ClCompile>
     <ClInclude Include="src\GouraudShader.h" />
+	<ClCompile Include="src\HardwareTerrainRenderer.cpp" />
+	<ClInclude Include="src\HardwareTerrainRenderer.h" />
+	<ClCompile Include="src\HardwareBitmapRenderer.cpp" />
+	<ClCompile Include="src\HardwareSpriteRenderer.cpp" />
+	<ClInclude Include="src\HardwareBitmapRenderer.h" />
+	<ClInclude Include="src\HardwareSpriteRenderer.h" />
     <ClCompile Include="src\C2EngineGroundDrawing.cpp" />
     <ClCompile Include="src\C2EngineMapTerrainAccess.cpp" />
     <ClInclude Include="src\C2EngineMapTerrainAccess.h" />

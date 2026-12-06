@@ -1,3 +1,4 @@
+#include "HardwareSpriteRenderer.h"
 #include "XGuiElementAccess.h"
 #include "C2CampaignStaticDataManager.h"
 #include "C2CleanMapsManager.h"
@@ -52,6 +53,14 @@ namespace NC2MainMenuGuiWorldElement
 		{
 			auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 			const auto* table = NXBasics::Palette_GetTrueColorTablePtr(Read<void*>(element, NC2Layout::MenuWorldElementOffset::DarkenPalette));
+
+			if (NRemaster::Rendering::SubmitHardwareRemap(bitmap, table))
+			{
+
+				return;
+			}
+
+			NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
 
 			for (std::uint32_t row = 0; row < height; ++row)
 			{

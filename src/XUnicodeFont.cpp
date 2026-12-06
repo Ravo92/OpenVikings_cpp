@@ -1,4 +1,5 @@
 #include "XUnicodeFont.h"
+#include "HardwareSpriteRenderer.h"
 #include "XBitmap.h"
 #include "XFontMetrics.h"
 #include "XFont.h"
@@ -351,6 +352,17 @@ namespace NXBasics
 		return position < raster->carets.size() ? static_cast<std::int32_t>(std::lround(raster->carets[position])) : raster->advance;
 	}
 
+	std::uint32_t UnicodeFont_BlendPixel32(std::uint32_t background, std::uint32_t ink, std::uint32_t alpha)
+	{
+		const auto channel = [background, ink, alpha](unsigned shift)
+		{
+
+			return ((((ink >> shift) & 255u) * alpha + ((background >> shift) & 255u) * (255u - alpha) + 127u) / 255u) << shift;
+		};
+
+		return (background & 0xFF000000u) | channel(16) | channel(8) | channel(0);
+	}
+
 	bool UnicodeFont_Print(const void* font, CBitmap* bitmap, const SColorRGB* color, std::int32_t x, std::int32_t y, const char* text, std::int32_t wrapWidth)
 	{
 		if (bitmap == nullptr || font == nullptr || text == nullptr)
@@ -377,6 +389,20 @@ namespace NXBasics
 		}
 
 		const auto& rectangle = bitmap->GetRectangle();
+		const auto left = static_cast<std::int64_t>(x) - raster->left, top = static_cast<std::int64_t>(y) - raster->top;
+
+		if (raster->width <= 0 || raster->height <= 0 || left >= rectangle.width || top >= rectangle.height || left + raster->width <= 0 || top + raster->height <= 0)
+			return true;
+
+		const SRectangle placed(static_cast<int>(left), static_cast<int>(top), raster->width, raster->height);
+
+		if (NRemaster::Rendering::SubmitHardwareUnicodeText(bitmap, placed, raster->pixels.data(), ink))
+			return true;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+		const auto packedInk = ink.GetGolorsAsLong();
+		int depth;
+		std::memcpy(&depth, reinterpret_cast<const std::byte*>(bitmap) + BitmapOffset::Depth, sizeof(depth));
 
 		for (int row = 0; row < raster->height; ++row)
 		{
@@ -400,8 +426,6 @@ namespace NXBasics
 				const int px = static_cast<int>(destinationX), py = static_cast<int>(destinationY);
 				// Draw_SetPixel performs the bitmap's existing depth/palette dispatch.
 				// Normal remaster GUI bitmaps are BGRX; blend their background in place.
-				int depth;
-				std::memcpy(&depth, reinterpret_cast<const std::byte*>(bitmap) + BitmapOffset::Depth, sizeof(depth));
 
 				if (depth == 2)
 				{
@@ -410,11 +434,7 @@ namespace NXBasics
 					if (pixel == nullptr)
 						continue;
 
-					const auto old = *pixel;
-					const unsigned red = (ink.red * alpha + ((old >> 16) & 255u) * (255u - alpha) + 127u) / 255u;
-					const unsigned green = (ink.green * alpha + ((old >> 8) & 255u) * (255u - alpha) + 127u) / 255u;
-					const unsigned blue = (ink.blue * alpha + (old & 255u) * (255u - alpha) + 127u) / 255u;
-					*pixel = (old & 0xFF000000u) | (red << 16) | (green << 8) | blue;
+					*pixel = UnicodeFont_BlendPixel32(*pixel, packedInk, alpha);
 				}
 				else if (alpha >= 128)
 				{

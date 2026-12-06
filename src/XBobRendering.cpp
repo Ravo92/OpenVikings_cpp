@@ -1,3 +1,4 @@
+#include "HardwareSpriteRenderer.h"
 #include "SwitchIdentifiers.h"
 #include "XBasicTypes.h"
 #include "XBitmap.h"
@@ -271,6 +272,11 @@ namespace NXBasics
 	// Original function: FUN_00463aee
 	void BobManager_PrintBob(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, palette, NRemaster::Rendering::ESpriteMode::Normal, 128))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		static_assert(sizeof(std::uintptr_t) == sizeof(void*));
 
 		const auto readWord = [](const void* address) -> std::uint32_t
@@ -488,6 +494,11 @@ namespace NXBasics
 	// Original function: FUN_00464314
 	void BobManager_PrintBob_DoubleByteBobNormal(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, palette, NRemaster::Rendering::ESpriteMode::DoubleByteNormal, 128))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		const std::uint32_t index = bobId - ShadowRead<std::uint32_t>(bobManager, BobManagerOffset::FirstBobId);
 
 		if (index >= ShadowRead<std::uint32_t>(bobManager, BobManagerOffset::BobCount))
@@ -630,6 +641,7 @@ namespace NXBasics
 	// Original function: FUN_0049b3ee
 	void BobManager_PrintBob_Shadow(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y)
 	{
+		// The depth-specific leaf synchronizes only when it actually uses CPU pixels.
 		std::uint32_t depth;
 		std::memcpy(&depth, reinterpret_cast<const std::byte*>(bitmap) + BitmapOffset::Depth, sizeof(depth));
 
@@ -652,6 +664,8 @@ namespace NXBasics
 	// Original function: FUN_0049b437
 	void BobManager_PrintBob_Shadow16(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, std::uint32_t mode)
 	{
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		const auto transform = [mode](std::uint16_t pixel) -> std::uint16_t
 		{
 			switch (mode)
@@ -681,6 +695,14 @@ namespace NXBasics
 	// Original function: FUN_0049b930
 	void BobManager_PrintBob_Shadow32(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, std::uint32_t /*mode*/)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, nullptr, NRemaster::Rendering::ESpriteMode::Shadow, 128))
+		{
+
+			return;
+		}
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		const bool hud = NXSys2DApp::IsRemasterHudBitmap(bitmap);
 		const auto transform = [hud](std::uint32_t pixel) -> std::uint32_t
 		{
@@ -702,6 +724,11 @@ namespace NXBasics
 	// Original function: FUN_0046534f
 	void BobManager_PrintBobUsingTransparency(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, palette, NRemaster::Rendering::ESpriteMode::Alpha, 128))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		static_assert(sizeof(std::uintptr_t) == sizeof(void*));
 
 		const auto readWord = [](const void* address) -> std::uint32_t
@@ -992,6 +1019,11 @@ namespace NXBasics
 	// Original function: FUN_004660c6
 	void BobManager_PrintBobUsingTransparency(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, const SColorRGB* colour)
 	{
+		if (NRemaster::Rendering::SubmitHardwareColouredGlyph(bobManager, bobId, bitmap, x, y, colour))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		static_assert(sizeof(std::uintptr_t) == sizeof(void*));
 
 		const auto readWord = [](const void* address) -> std::uint32_t

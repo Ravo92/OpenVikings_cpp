@@ -1,3 +1,4 @@
+#include "HardwareSpriteRenderer.h"
 #include "XBasicTypes.h"
 #include "XBitmap.h"
 #include "X2DDisplay.h"
@@ -253,6 +254,8 @@ namespace NXBasics
 	// Original function: FUN_00463f7c
 	void BobManager_PrintBob_Remapped(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette, const void* remapping)
 	{
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || region.type != 1u)
@@ -282,6 +285,11 @@ namespace NXBasics
 	// Original function: FUN_00466d39
 	void BobManager_PrintBob_UsingShadedAlpha(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette, std::int32_t brightness)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, palette, NRemaster::Rendering::ESpriteMode::ShadedAlpha, static_cast<std::uint32_t>(brightness)))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		const bool hud = NXSys2DApp::IsRemasterHudBitmap(bitmap);
 		BobDrawRegion region;
 
@@ -361,6 +369,11 @@ namespace NXBasics
 	// Original function: FUN_00498128
 	void BobManager_PrintBob_UsingEffectMatrix(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, nullptr, NRemaster::Rendering::ESpriteMode::EffectMatrix))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || region.type != 1u)
@@ -392,6 +405,11 @@ namespace NXBasics
 	// Original function: FUN_0049bf5a
 	void BobManager_PrintBob_Shade_SSE2(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette, std::int32_t brightness)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, palette, NRemaster::Rendering::ESpriteMode::Shade, static_cast<std::uint32_t>(brightness)))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || region.type != 1u)
@@ -435,7 +453,19 @@ namespace NXBasics
 	// Original function: FUN_0049c80f
 	void BobManager_PrintBob_FX_DrawArea(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, const SColorRGB* colour, std::int32_t strength)
 	{
-		const bool hud = NXSys2DApp::IsRemasterHudBitmap(bitmap);
+		if (NRemaster::Rendering::SubmitHardwareDrawArea(bobManager, bobId, bitmap, x, y, colour, strength))
+		{
+
+			return;
+		}
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+		BobManager_PrintBob_FX_DrawAreaSoftware(bobManager, bobId, bitmap, x, y, colour, strength, NXSys2DApp::IsRemasterHudBitmap(bitmap));
+	}
+
+	// Software replay uses the destination's HUD classification at submission time.
+	void BobManager_PrintBob_FX_DrawAreaSoftware(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, const SColorRGB* colour, std::int32_t strength, bool hud)
+	{
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || (region.type != 1u && region.type != 4u))
@@ -471,6 +501,7 @@ namespace NXBasics
 	// Original function: FUN_0049bdc8; bitmap line drawing clips the expanded runs.
 	void BobManager_PrintBob_FX_DrawOutline(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, const SColorRGB* colour, std::int32_t radius)
 	{
+		// Only the guarded bitmap-line leaves touch pixels; keep queued sprites intact.
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || (region.type != 1 && region.type != 4) || region.clipped.height <= 0)
@@ -513,6 +544,8 @@ namespace NXBasics
 	// Original function: FUN_0049d3e8; Windows blends only the inclusive source-byte range.
 	void BobManager_PrintBob_Glow_AddColor_OnlyBobByteRange(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, const SColorRGB* colour, std::uint32_t strength, std::uint8_t firstIndex, std::uint8_t lastIndex)
 	{
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		const bool hud = NXSys2DApp::IsRemasterHudBitmap(bitmap);
 		BobDrawRegion region;
 
@@ -554,6 +587,11 @@ namespace NXBasics
 	// Original function: FUN_0046467d; arbitrary opacity; packed SSE2 and clipped scalar branches.
 	void BobManager_PrintBob_UsingTransparency(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::uint32_t strength, std::int32_t x, std::int32_t y, CPalette* palette)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, palette, NRemaster::Rendering::ESpriteMode::Transparency, strength))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		const bool hud = NXSys2DApp::IsRemasterHudBitmap(bitmap);
 		BobDrawRegion region;
 
@@ -631,6 +669,8 @@ namespace NXBasics
 	// Original function: FUN_0049bba4; vertical end marks, distinct from the filled-run outline.
 	void BobManager_PrintBob_FX_DrawOutline_Lines(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, const SColorRGB* colour, std::int32_t length)
 	{
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || (region.type != 1 && region.type != 4) || region.clipped.height <= 0)
@@ -762,6 +802,11 @@ namespace NXBasics
 	// Original function: FUN_0049da62; the time byte is an inclusive construction threshold.
 	void BobManager_PrintBob_UsingTimeMask(const void* bobManager, std::uint32_t bobId, std::uint32_t time, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, palette, NRemaster::Rendering::ESpriteMode::TimeMask, time))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || region.type != 4)
@@ -797,6 +842,8 @@ namespace NXBasics
 	// Original function: FUN_0049ddf8; removed bottom rows shift the remaining image down.
 	std::int32_t BobManager_PrintBob_UsingCollapseTimeMask(const void* bobManager, std::uint32_t bobId, std::uint32_t time, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette)
 	{
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		const auto* entry = TimeMaskEntry(bobManager, bobId);
 
 		if (entry == nullptr)
@@ -840,6 +887,8 @@ namespace NXBasics
 	// Original function: FUN_0049e1b7; the start/end comparisons are both strict.
 	void BobManager_PrintBob_UsingRangedCollapseTimeMask(const void* bobManager, std::uint32_t bobId, std::uint32_t start, std::uint32_t end, CBitmap* bitmap, std::int32_t x, std::int32_t y, CPalette* palette)
 	{
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		if (start >= end)
 			return;
 
@@ -886,6 +935,11 @@ namespace NXBasics
 	// Original function: FUN_0049e618; a single-byte mask applies the original darkening operation.
 	void BobManager_PrintBob_Shadow_TimeMask(const void* bobManager, std::uint32_t bobId, std::uint32_t time, CBitmap* bitmap, std::int32_t x, std::int32_t y)
 	{
+		if (NRemaster::Rendering::SubmitHardwareSprite(bobManager, bobId, bitmap, x, y, nullptr, NRemaster::Rendering::ESpriteMode::ShadowTimeMask, time))
+			return;
+
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+
 		BobDrawRegion region;
 
 		if (!PrepareBobDraw(bobManager, bobId, bitmap, x, y, region) || region.type != 1)

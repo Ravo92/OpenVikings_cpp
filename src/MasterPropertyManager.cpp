@@ -8,6 +8,7 @@
 #include "MasterPropertyManager.h"
 #include "OriginalStrings.h"
 #include "X2DApplication.h"
+#include "HardwareTerrainRenderer.h"
 #include "XCrtFileAccess.h"
 #include "XFile.h"
 #include "XIniFileReader.h"
@@ -384,6 +385,7 @@ namespace NMasterPropertyManager
 		};
 
 		saveInteger("engine_lod", "engine_lod %d\r\n", NC2E2::CLevelOfDetailManager::sLevelOfDetail);
+		saveInteger("gfx_renderer", "gfx_renderer %d\r\n", NRemaster::Rendering::IsHardwareRendererSelected() ? 1 : 0);
 
 		writeInteger("music_mode %d\r\n", Property_GetIntegerValue("music_mode"));
 
@@ -413,6 +415,11 @@ namespace NMasterPropertyManager
 	// Original function: FUN_004e1ca0
 	void CPropertyManager::System_AddDefaultProperties()
 	{
+		if (l_Property_GetPtr("gfx_renderer") == nullptr)
+		{
+			Property_Add("gfx_renderer", true, 1, nullptr);
+		}
+
 		if (l_Property_GetPtr("music_mode") == nullptr)
 		{
 			Property_Add("music_mode", true, 2, nullptr);

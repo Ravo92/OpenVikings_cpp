@@ -5,16 +5,23 @@
 #include "XMMouseManager.h"
 #include "XPixelFormatConverter.h"
 #include "RemasterLog.h"
+#include "HardwareTerrainRenderer.h"
+#include "HardwareSpriteRenderer.h"
+#include "MasterPropertyManager.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <new>
 
 namespace
 {
+	constexpr UINT PresentSyncInterval = 1;
+
 	template <class T>
 	void Release(T*& object)
 	{
@@ -51,7 +58,7 @@ namespace
 		return static_cast<std::uint32_t>(static_cast<std::uint64_t>(pixel & mask) * 255 / mask);
 	}
 
-	// The software game renderer supplies one opaque image. A fullscreen triangle
+	// The game renderer supplies one opaque image. A fullscreen triangle
 	// presents it without changing the monitor mode or the game's pixel formats.
 	constexpr char PresentationShader[] = R"(
 Texture2D image : register(t0);
@@ -69,12 +76,175 @@ float4 HudPS(Vertex v) : SV_Target {
     return float4(color.rgb, 1 - color.a);
 }
 )";
+
+	// Convert exact packed channels to the same UNORM format as the software upload.
+	// The existing presentation shader and sampler perform the final scaling.
+	constexpr char PackedPresentationShader[] = R"(
+Texture2D<uint> image : register(t0);
+float4 PS(float4 position : SV_Position) : SV_Target {
+    uint color = image.Load(int3(int2(position.xy), 0));
+    return float4((color >> 16) & 255, (color >> 8) & 255, color & 255, color >> 24) / 255.0;
+}
+)";
 }
 
 namespace NXSys2DApp
 {
 	struct CDisplay::SGraphics
 	{
+		struct SPackedSurface
+		{
+			ID3D11Texture2D* texture = nullptr;
+			ID3D11RenderTargetView* target = nullptr;
+			ID3D11ShaderResourceView* image = nullptr;
+			UINT width = 0, height = 0;
+
+			void Reset()
+			{
+				Release(image);
+				Release(target);
+				Release(texture);
+			}
+		};
+
+		struct SRenderInfo
+		{
+			using Clock = std::chrono::steady_clock;
+			static constexpr int Width = 376, Height = 124, Margin = 10;
+
+			HDC dc = nullptr;
+			HBITMAP bitmap = nullptr;
+			HFONT font = nullptr;
+			std::uint32_t* pixels = nullptr;
+			ID3D11Texture2D* texture = nullptr;
+			ID3D11ShaderResourceView* image = nullptr;
+			bool attempted = false, ready = false;
+			Clock::time_point previousFrame, sampleStart;
+			unsigned frames = 0;
+			double lastMilliseconds = 0, peakMilliseconds = 0;
+
+			~SRenderInfo()
+			{
+				Release(image);
+				Release(texture);
+
+				if (dc != nullptr)
+					DeleteDC(dc);
+
+				if (font != nullptr)
+					DeleteObject(font);
+
+				if (bitmap != nullptr)
+					DeleteObject(bitmap);
+			}
+
+			bool Initialize(ID3D11Device* device)
+			{
+				if (attempted)
+					return ready;
+
+				attempted = true;
+				dc = CreateCompatibleDC(nullptr);
+
+				if (dc == nullptr)
+					return false;
+
+				BITMAPINFO info{ };
+				info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+				info.bmiHeader.biWidth = Width;
+				info.bmiHeader.biHeight = -Height;
+				info.bmiHeader.biPlanes = 1;
+				info.bmiHeader.biBitCount = 32;
+				info.bmiHeader.biCompression = BI_RGB;
+				void* bits = nullptr;
+				bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+				font = CreateFontW(-17, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+
+				if (bitmap == nullptr || bits == nullptr || font == nullptr)
+					return false;
+
+				const auto previousBitmap = SelectObject(dc, bitmap);
+				const auto previousFont = SelectObject(dc, font);
+
+				if (previousBitmap == nullptr || previousBitmap == HGDI_ERROR || previousFont == nullptr || previousFont == HGDI_ERROR)
+					return false;
+
+				pixels = static_cast<std::uint32_t*>(bits);
+				SetBkMode(dc, TRANSPARENT);
+				SetTextColor(dc, RGB(225, 238, 249));
+
+				D3D11_TEXTURE2D_DESC description{ };
+				description.Width = Width;
+				description.Height = Height;
+				description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
+				description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				ready = SUCCEEDED(device->CreateTexture2D(&description, nullptr, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture, nullptr, &image));
+
+				return ready;
+			}
+
+			void ResetSamples()
+			{
+				previousFrame = sampleStart = { };
+				frames = 0;
+				lastMilliseconds = peakMilliseconds = 0;
+			}
+
+			void Refresh(ID3D11DeviceContext* context, const char* world, const char* hud, int logicalWidth, int logicalHeight, UINT outputWidth, UINT outputHeight, bool verify)
+			{
+				const auto now = Clock::now();
+				const bool first = previousFrame == Clock::time_point{ };
+
+				if (first)
+				{
+					sampleStart = now;
+				}
+				else
+				{
+					lastMilliseconds = std::chrono::duration<double, std::milli>(now - previousFrame).count();
+					peakMilliseconds = (std::max)(peakMilliseconds, lastMilliseconds);
+					++frames;
+				}
+
+				previousFrame = now;
+				const auto elapsed = std::chrono::duration<double, std::milli>(now - sampleStart).count();
+
+				if (!first && elapsed < 250.0)
+				{
+
+					return;
+				}
+
+				char timing[96];
+
+				if (frames != 0 && elapsed > 0)
+				{
+					std::snprintf(timing, sizeof(timing), "FPS %6.1f   Frame %6.2f ms\nAvg %6.2f ms   Peak %6.2f ms", 1000.0 * frames / elapsed, lastMilliseconds, elapsed / frames, peakMilliseconds);
+				}
+				else
+				{
+					std::snprintf(timing, sizeof(timing), "FPS    ---   Frame    --- ms\nAvg    --- ms   Peak    --- ms");
+				}
+
+				char text[256];
+				std::snprintf(text, sizeof(text), "%s\nWorld %-5s   HUD %s\n%dx%d  ->  %ux%u\nVSync %s   Verify %s", timing, world, hud, logicalWidth, logicalHeight, outputWidth, outputHeight, PresentSyncInterval != 0 ? "on" : "off", verify ? "on" : "off");
+				std::fill_n(pixels, Width * Height, 0x00111A24u);
+				RECT bounds{ 10, 8, Width - 10, Height - 7 };
+				DrawTextA(dc, text, -1, &bounds, DT_LEFT | DT_TOP | DT_NOPREFIX);
+				GdiFlush();
+				ID3D11ShaderResourceView* empty = nullptr;
+				context->PSSetShaderResources(0, 1, &empty);
+				context->UpdateSubresource(texture, 0, nullptr, pixels, Width * sizeof(std::uint32_t), 0);
+				sampleStart = now;
+				frames = 0;
+				peakMilliseconds = 0;
+			}
+		};
+
+		std::unique_ptr<NRemaster::Rendering::CTerrainRenderer> terrain;
+		std::unique_ptr<NRemaster::Rendering::CSpriteRenderer> sprites;
+		bool hardwareDevice = false;
 		ID3D11Device* device = nullptr;
 		ID3D11DeviceContext* context = nullptr;
 		IDXGISwapChain1* swapChain = nullptr;
@@ -86,6 +256,12 @@ namespace NXSys2DApp
 		ID3D11VertexShader* vertexShader = nullptr;
 		ID3D11PixelShader* pixelShader = nullptr;
 		ID3D11PixelShader* hudShader = nullptr;
+		ID3D11PixelShader* packedShader = nullptr;
+		SPackedSurface packedWorld, packedHud;
+		SRenderInfo renderInfo;
+		bool showRenderInfo = false, verifyRenderInfo = false;
+		std::uint32_t diagnosticHardwareFrames = 0;
+		std::uint32_t diagnosticHardwareHudFrames = 0;
 		ID3D11BlendState* hudBlend = nullptr;
 		ID3D11Texture2D* hudTexture = nullptr;
 		ID3D11ShaderResourceView* hudImage = nullptr;
@@ -133,6 +309,9 @@ namespace NXSys2DApp
 
 	void CDisplay::DisableHud()
 	{
+		if (mHudBitmap != nullptr)
+			NRemaster::Rendering::FlushHardwareSprites(nullptr, "hud_change");
+
 		mPresentHud = false;
 		mHudBitmap = nullptr;
 		mHudScratchBitmap = nullptr;
@@ -199,6 +378,26 @@ namespace NXSys2DApp
 		point[1] = MulDiv(point[1], mHudHeight, mHeight);
 	}
 
+	void CompositeHudPixel(std::uint32_t& background, std::uint32_t foreground)
+	{
+		const auto inverse = foreground >> 24;
+
+		if (inverse == 255u)
+		{
+
+			return;
+		}
+
+		std::uint32_t result = (((background >> 24) * inverse) / 255u) << 24;
+
+		for (int shift = 0; shift < 24; shift += 8)
+		{
+			result |= (std::min)(255u, ((foreground >> shift) & 255u) + (((background >> shift) & 255u) * inverse) / 255u) << shift;
+		}
+
+		background = result;
+	}
+
 	void CDisplay::CompositeHudImage(const NXBasics::CBitmap* source, NXBasics::CBitmap* destination, std::int32_t x, std::int32_t y)
 	{
 		if (source == nullptr || destination == nullptr || source->mDepth != 2 || destination->mDepth != 2)
@@ -206,6 +405,15 @@ namespace NXSys2DApp
 
 			return;
 		}
+
+		if (NRemaster::Rendering::TryDrawHardwareBitmapImage(source, destination, x, y, NRemaster::Rendering::EBitmapImageMode::Composite))
+		{
+
+			return;
+		}
+
+		NRemaster::Rendering::FlushHardwareSprites(source, __FUNCTION__);
+		NRemaster::Rendering::FlushHardwareSprites(destination, __FUNCTION__);
 
 		for (int row = 0; row < source->mRectangle.height; ++row)
 		{
@@ -217,20 +425,8 @@ namespace NXSys2DApp
 					continue;
 
 				const auto foreground = source->mTrueColorMemory[static_cast<std::size_t>(row) * source->mRowPixelCount + column];
-				const auto inverse = foreground >> 24;
-
-				if (inverse == 255u)
-					continue;
-
 				auto& background = destination->mTrueColorMemory[static_cast<std::size_t>(dy) * destination->mRowPixelCount + dx];
-				std::uint32_t result = (((background >> 24) * inverse) / 255u) << 24;
-
-				for (int shift = 0; shift < 24; shift += 8)
-				{
-					result |= (std::min)(255u, ((foreground >> shift) & 255u) + (((background >> shift) & 255u) * inverse) / 255u) << shift;
-				}
-
-				background = result;
+				CompositeHudPixel(background, foreground);
 			}
 		}
 	}
@@ -242,6 +438,10 @@ namespace NXSys2DApp
 
 			return;
 		}
+
+		ResolveHardwareFrame();
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
+		NRemaster::Rendering::FlushHardwareSprites(mHudBitmap, __FUNCTION__);
 
 		const bool pointFilter = mHudBitmap != nullptr && mWidth % mHudWidth == 0 && mHeight % mHudHeight == 0 && mWidth / mHudWidth == mHeight / mHudHeight;
 
@@ -321,8 +521,17 @@ namespace NXSys2DApp
 
 		mGraphics = ::new (memory) SGraphics();
 		auto& graphics = *mGraphics;
+		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+
+		if (properties != nullptr)
+		{
+			graphics.showRenderInfo = properties->Property_GetIntegerValue("gfx_render_info") != 0;
+			graphics.verifyRenderInfo = properties->Property_GetIntegerValue("gfx_renderer_verify") != 0;
+		}
+
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);
+		graphics.hardwareDevice = SUCCEEDED(result);
 
 		if (FAILED(result))
 		{
@@ -416,6 +625,15 @@ namespace NXSys2DApp
 		if (!CheckGraphics(result))
 			return false;
 
+		result = D3DCompile(PackedPresentationShader, sizeof(PackedPresentationShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
+
+		if (SUCCEEDED(result))
+			result = graphics.device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.packedShader);
+
+		CheckGraphics(result);
+		Release(errors);
+		Release(shader);
+
 		D3D11_BLEND_DESC blend{ };
 		blend.RenderTarget[0].BlendEnable = TRUE;
 		blend.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
@@ -452,12 +670,19 @@ namespace NXSys2DApp
 			return;
 		}
 
+		ResolveHardwareFrame();
+		mHardwareFrame = false;
 		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "device_release", "logical=%dx%d", mWidth, mHeight);
 		auto& graphics = *mGraphics;
+		graphics.terrain.reset();
+		graphics.sprites.reset();
 
 		if (graphics.context != nullptr)
 			graphics.context->ClearState();
 
+		graphics.packedWorld.Reset();
+		graphics.packedHud.Reset();
+		Release(graphics.packedShader);
 		Release(graphics.linearSampler);
 		Release(graphics.pointSampler);
 		Release(graphics.hudImage);
@@ -482,9 +707,52 @@ namespace NXSys2DApp
 		mGraphics = nullptr;
 	}
 
+	NRemaster::Rendering::CTerrainRenderer* CDisplay::GetTerrainRenderer()
+	{
+		if (mGraphics == nullptr || !mGraphics->hardwareDevice)
+			return nullptr;
+
+		if (mGraphics->terrain == nullptr)
+		{
+			try
+			{
+				mGraphics->terrain = std::make_unique<NRemaster::Rendering::CTerrainRenderer>(mGraphics->device, mGraphics->context);
+			}
+			catch (const std::bad_alloc&)
+			{
+				return nullptr;
+			}
+		}
+
+		return mGraphics->terrain.get();
+	}
+
+	NRemaster::Rendering::CSpriteRenderer* CDisplay::GetSpriteRenderer()
+	{
+		if (mGraphics == nullptr || !mGraphics->hardwareDevice)
+			return nullptr;
+
+		if (mGraphics->sprites == nullptr)
+		{
+			try
+			{
+				mGraphics->sprites = std::make_unique<NRemaster::Rendering::CSpriteRenderer>(mGraphics->device, mGraphics->context);
+			}
+			catch (const std::bad_alloc&)
+			{
+				return nullptr;
+			}
+		}
+
+		return mGraphics->sprites.get();
+	}
+
 	void CDisplay::ShutDown()
 	{
 		ReleaseGraphics();
+		delete mHardwareFrameBitmap;
+		mHardwareFrameBitmap = nullptr;
+		mHardwareFrame = false;
 		delete mVideoFrame;
 		mVideoFrame = nullptr;
 		mVideoActive = mPresentHud = false;
@@ -556,6 +824,9 @@ namespace NXSys2DApp
 	{
 		if (!IsSupportedMode(width, height, depth))
 			return false;
+
+		ResolveHardwareFrame();
+		mHardwareFrame = false;
 
 		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "display_mode", "size=%dx%d depth=%d", width, height, depth);
 		mVideoActive = false;
@@ -724,6 +995,9 @@ namespace NXSys2DApp
 			{
 				mGraphics->diagnosticWindowStart = 0;
 				mGraphics->diagnosticFrames = 0;
+				mGraphics->diagnosticHardwareFrames = 0;
+				mGraphics->diagnosticHardwareHudFrames = 0;
+				mGraphics->renderInfo.ResetSamples();
 			}
 
 			return;
@@ -753,27 +1027,48 @@ namespace NXSys2DApp
 
 		const int frameWidth = mVideoActive ? mVideoFrame->GetRectangle().width : mWidth;
 		const int frameHeight = mVideoActive ? mVideoFrame->GetRectangle().height : mHeight;
-		const auto* framePixels = mVideoActive ? static_cast<const std::uint32_t*>(mVideoFrame->GetUnclippedPixelPtr(0, 0)) : mPixels;
 
-		if (graphics.frameWidth != static_cast<UINT>(frameWidth) || graphics.frameHeight != static_cast<UINT>(frameHeight) || graphics.image == nullptr)
+		ID3D11ShaderResourceView* frameImage = nullptr;
+
+		if (mHardwareFrame && !mVideoActive)
+			frameImage = ConvertHardwareBitmap(mHardwareFrameBitmap, false);
+
+		const bool hardwareWorld = frameImage != nullptr;
+
+		if (hardwareWorld)
 		{
-			if (!CreateFrameTexture())
+			++graphics.diagnosticHardwareFrames;
+		}
+		else
+		{
+			ResolveHardwareFrame();
+			mHardwareFrame = false;
+			const auto* framePixels = mVideoActive ? static_cast<const std::uint32_t*>(mVideoFrame->GetUnclippedPixelPtr(0, 0)) : mPixels;
+
+			if (graphics.frameWidth != static_cast<UINT>(frameWidth) || graphics.frameHeight != static_cast<UINT>(frameHeight) || graphics.image == nullptr)
+			{
+				if (!CreateFrameTexture())
+					return;
+			}
+
+			ID3D11ShaderResourceView* empty = nullptr;
+			graphics.context->PSSetShaderResources(0, 1, &empty);
+			D3D11_MAPPED_SUBRESOURCE mapped{ };
+
+			if (!CheckGraphics(graphics.context->Map(graphics.texture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 				return;
+
+			for (int row = 0; row < frameHeight; ++row)
+			{
+				std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, framePixels + static_cast<std::size_t>(row) * frameWidth, static_cast<std::size_t>(frameWidth) * 4);
+			}
+
+			graphics.context->Unmap(graphics.texture, 0);
+			frameImage = graphics.image;
 		}
 
-		ID3D11ShaderResourceView* empty = nullptr;
-		graphics.context->PSSetShaderResources(0, 1, &empty);
-		D3D11_MAPPED_SUBRESOURCE mapped{ };
-
-		if (!CheckGraphics(graphics.context->Map(graphics.texture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-			return;
-
-		for (int row = 0; row < frameHeight; ++row)
-		{
-			std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, framePixels + static_cast<std::size_t>(row) * frameWidth, static_cast<std::size_t>(frameWidth) * 4);
-		}
-
-		graphics.context->Unmap(graphics.texture, 0);
+		const bool showHud = !mVideoActive && mPresentHud && mHudBitmap != nullptr;
+		auto* hudImage = showHud ? ConvertHardwareBitmap(mHudBitmap, true) : nullptr;
 		const RECT area = GetPresentationRectangle();
 		const D3D11_VIEWPORT viewport{ static_cast<float>(area.left), static_cast<float>(area.top), static_cast<float>(area.right - area.left), static_cast<float>(area.bottom - area.top), 0, 1 };
 		constexpr float black[4] = { 0, 0, 0, 1 };
@@ -783,7 +1078,7 @@ namespace NXSys2DApp
 		graphics.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		graphics.context->VSSetShader(graphics.vertexShader, nullptr, 0);
 		graphics.context->PSSetShader(graphics.pixelShader, nullptr, 0);
-		graphics.context->PSSetShaderResources(0, 1, &graphics.image);
+		graphics.context->PSSetShaderResources(0, 1, &frameImage);
 		const LONG outputWidth = area.right - area.left;
 		const LONG outputHeight = area.bottom - area.top;
 		// Fractional nearest-neighbor scaling gives glyphs uneven pixel widths.
@@ -793,13 +1088,18 @@ namespace NXSys2DApp
 		graphics.context->PSSetSamplers(0, 1, &sampler);
 		graphics.context->Draw(3, 0);
 
-		if (!mVideoActive && mPresentHud && mHudBitmap != nullptr && !DrawHud())
+		if (showHud && !DrawHud(hudImage))
 		{
 
 			return;
 		}
 
-		const HRESULT result = graphics.swapChain->Present(1, 0);
+		graphics.diagnosticHardwareHudFrames += hudImage != nullptr;
+
+		if (graphics.showRenderInfo)
+			DrawRenderInfo(area, hardwareWorld, showHud, hudImage != nullptr);
+
+		const HRESULT result = graphics.swapChain->Present(PresentSyncInterval, 0);
 
 		if (NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
 		{
@@ -813,8 +1113,10 @@ namespace NXSys2DApp
 
 			if (elapsed >= 5000)
 			{
-				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_summary", "frames=%u elapsed_ms=%llu fps=%.2f logical=%dx%d target=%ux%u viewport=%ldx%ld video=%u hud=%u integer_scale=%u present=0x%08X", graphics.diagnosticFrames, static_cast<unsigned long long>(elapsed), static_cast<double>(graphics.diagnosticFrames) * 1000.0 / static_cast<double>(elapsed), mWidth, mHeight, graphics.targetWidth, graphics.targetHeight, outputWidth, outputHeight, mVideoActive, mPresentHud, integerScale, static_cast<unsigned>(result));
+				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_summary", "frames=%u elapsed_ms=%llu fps=%.2f hardware_frames=%u hardware_hud_frames=%u logical=%dx%d target=%ux%u viewport=%ldx%ld video=%u hud=%u integer_scale=%u present=0x%08X", graphics.diagnosticFrames, static_cast<unsigned long long>(elapsed), static_cast<double>(graphics.diagnosticFrames) * 1000.0 / static_cast<double>(elapsed), graphics.diagnosticHardwareFrames, graphics.diagnosticHardwareHudFrames, mWidth, mHeight, graphics.targetWidth, graphics.targetHeight, outputWidth, outputHeight, mVideoActive, mPresentHud, integerScale, static_cast<unsigned>(result));
 				graphics.diagnosticFrames = 0;
+				graphics.diagnosticHardwareFrames = 0;
+				graphics.diagnosticHardwareHudFrames = 0;
 				graphics.diagnosticWindowStart = now;
 			}
 		}
@@ -826,47 +1128,147 @@ namespace NXSys2DApp
 		}
 	}
 
-	bool CDisplay::DrawHud()
+	void CDisplay::ResolveHardwareFrame() const
+	{
+		if (!mHardwareFrame || mHardwareFrameBitmap == nullptr || mPixels == nullptr)
+		{
+
+			return;
+		}
+
+		NRemaster::Rendering::FlushHardwareSprites(mHardwareFrameBitmap, "frame_cpu_resolve");
+
+		for (int y = 0; y < mHeight; ++y)
+		{
+			std::memcpy(mPixels + static_cast<std::size_t>(y) * mWidth, mHardwareFrameBitmap->GetUnclippedPixelPtr(0, y), static_cast<std::size_t>(mWidth) * 4);
+		}
+	}
+
+	bool CDisplay::CaptureHardwareFrame(NXBasics::CBitmap* bitmap)
+	{
+		if (!NRemaster::Rendering::IsHardwareRendererSelected() || mGraphics == nullptr || !mGraphics->hardwareDevice || mGraphics->packedShader == nullptr || bitmap->mRectangle.width != mWidth || bitmap->mRectangle.height != mHeight)
+			return false;
+
+		if (mHardwareFrameBitmap == nullptr || mHardwareFrameBitmap->GetRectangle().width != mWidth || mHardwareFrameBitmap->GetRectangle().height != mHeight)
+		{
+			void* storage = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CBitmap));
+
+			if (storage == nullptr)
+				return false;
+
+			auto* frame = ::new (storage) NXBasics::CBitmap(mWidth, mHeight, 2);
+			delete mHardwareFrameBitmap;
+			mHardwareFrameBitmap = frame;
+		}
+
+		if (!NRemaster::Rendering::TryCopyHardwareBitmap(bitmap, mHardwareFrameBitmap, 0, 0))
+			return false;
+
+		mHardwareFrame = true;
+
+		return true;
+	}
+
+	ID3D11ShaderResourceView* CDisplay::ConvertHardwareBitmap(NXBasics::CBitmap* bitmap, bool hud)
+	{
+		auto& graphics = *mGraphics;
+
+		if (!NRemaster::Rendering::IsHardwareRendererSelected() || graphics.sprites == nullptr || graphics.packedShader == nullptr)
+			return nullptr;
+
+		auto* image = graphics.sprites->GetBitmapImage(bitmap, hud);
+
+		if (image == nullptr)
+			return nullptr;
+
+		ID3D11ShaderResourceView* empty = nullptr;
+		graphics.context->PSSetShaderResources(0, 1, &empty);
+		graphics.context->OMSetRenderTargets(0, nullptr, nullptr);
+
+		auto& surface = hud ? graphics.packedHud : graphics.packedWorld;
+		const auto width = static_cast<UINT>(hud ? mHudWidth : mWidth);
+		const auto height = static_cast<UINT>(hud ? mHudHeight : mHeight);
+
+		if (surface.width != width || surface.height != height || surface.image == nullptr)
+		{
+			surface.Reset();
+			D3D11_TEXTURE2D_DESC description{ };
+			description.Width = width;
+			description.Height = height;
+			description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
+			description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+			if (!CheckGraphics(graphics.device->CreateTexture2D(&description, nullptr, &surface.texture)) || !CheckGraphics(graphics.device->CreateRenderTargetView(surface.texture, nullptr, &surface.target)) || !CheckGraphics(graphics.device->CreateShaderResourceView(surface.texture, nullptr, &surface.image)))
+				return nullptr;
+
+			surface.width = width;
+			surface.height = height;
+		}
+
+		const D3D11_VIEWPORT viewport{ 0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1 };
+		graphics.context->OMSetRenderTargets(1, &surface.target, nullptr);
+		graphics.context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+		graphics.context->RSSetViewports(1, &viewport);
+		graphics.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		graphics.context->VSSetShader(graphics.vertexShader, nullptr, 0);
+		graphics.context->PSSetShader(graphics.packedShader, nullptr, 0);
+		graphics.context->PSSetShaderResources(0, 1, &image);
+		graphics.context->Draw(3, 0);
+		graphics.context->PSSetShaderResources(0, 1, &empty);
+		graphics.context->OMSetRenderTargets(0, nullptr, nullptr);
+
+		return surface.image;
+	}
+
+	bool CDisplay::DrawHud(ID3D11ShaderResourceView* image)
 	{
 		auto& graphics = *mGraphics;
 		ID3D11ShaderResourceView* empty = nullptr;
 		graphics.context->PSSetShaderResources(0, 1, &empty);
 
-		if (graphics.hudWidth != static_cast<UINT>(mHudWidth) || graphics.hudHeight != static_cast<UINT>(mHudHeight) || graphics.hudImage == nullptr)
+		if (image == nullptr)
 		{
-			Release(graphics.hudImage);
-			Release(graphics.hudTexture);
-			D3D11_TEXTURE2D_DESC description{ };
-			description.Width = mHudWidth;
-			description.Height = mHudHeight;
-			description.MipLevels = description.ArraySize = 1;
-			description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-			description.SampleDesc.Count = 1;
-			description.Usage = D3D11_USAGE_DYNAMIC;
-			description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-			description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			NRemaster::Rendering::FlushHardwareSprites(mHudBitmap, "hud_present");
 
-			if (!CheckGraphics(graphics.device->CreateTexture2D(&description, nullptr, &graphics.hudTexture)))
+			if (graphics.hudWidth != static_cast<UINT>(mHudWidth) || graphics.hudHeight != static_cast<UINT>(mHudHeight) || graphics.hudImage == nullptr)
+			{
+				Release(graphics.hudImage);
+				Release(graphics.hudTexture);
+				D3D11_TEXTURE2D_DESC description{ };
+				description.Width = mHudWidth;
+				description.Height = mHudHeight;
+				description.MipLevels = description.ArraySize = 1;
+				description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				description.SampleDesc.Count = 1;
+				description.Usage = D3D11_USAGE_DYNAMIC;
+				description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+				if (!CheckGraphics(graphics.device->CreateTexture2D(&description, nullptr, &graphics.hudTexture)))
+					return false;
+
+				if (!CheckGraphics(graphics.device->CreateShaderResourceView(graphics.hudTexture, nullptr, &graphics.hudImage)))
+					return false;
+
+				graphics.hudWidth = mHudWidth;
+				graphics.hudHeight = mHudHeight;
+			}
+
+			D3D11_MAPPED_SUBRESOURCE mapped{ };
+
+			if (!CheckGraphics(graphics.context->Map(graphics.hudTexture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 				return false;
 
-			if (!CheckGraphics(graphics.device->CreateShaderResourceView(graphics.hudTexture, nullptr, &graphics.hudImage)))
-				return false;
+			for (int row = 0; row < mHudHeight; ++row)
+			{
+				std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, mHudBitmap->mTrueColorMemory + static_cast<std::size_t>(row) * mHudBitmap->mRowPixelCount, static_cast<std::size_t>(mHudWidth) * 4);
+			}
 
-			graphics.hudWidth = mHudWidth;
-			graphics.hudHeight = mHudHeight;
+			graphics.context->Unmap(graphics.hudTexture, 0);
+			image = graphics.hudImage;
 		}
 
-		D3D11_MAPPED_SUBRESOURCE mapped{ };
-
-		if (!CheckGraphics(graphics.context->Map(graphics.hudTexture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-			return false;
-
-		for (int row = 0; row < mHudHeight; ++row)
-		{
-			std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, mHudBitmap->mTrueColorMemory + static_cast<std::size_t>(row) * mHudBitmap->mRowPixelCount, static_cast<std::size_t>(mHudWidth) * 4);
-		}
-
-		graphics.context->Unmap(graphics.hudTexture, 0);
 		const RECT area = GetPresentationRectangle();
 		const LONG width = area.right - area.left;
 		const LONG height = area.bottom - area.top;
@@ -874,12 +1276,51 @@ namespace NXSys2DApp
 		ID3D11SamplerState* sampler = integerScale ? graphics.pointSampler : graphics.linearSampler;
 		graphics.context->PSSetSamplers(0, 1, &sampler);
 		graphics.context->PSSetShader(graphics.hudShader, nullptr, 0);
-		graphics.context->PSSetShaderResources(0, 1, &graphics.hudImage);
+		graphics.context->PSSetShaderResources(0, 1, &image);
 		graphics.context->OMSetBlendState(graphics.hudBlend, nullptr, 0xFFFFFFFF);
 		graphics.context->Draw(3, 0);
 		graphics.context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 
 		return true;
+	}
+
+	void CDisplay::DrawRenderInfo(const RECT& area, bool hardwareWorld, bool showHud, bool hardwareHud)
+	{
+		auto& graphics = *mGraphics;
+		auto& panel = graphics.renderInfo;
+		constexpr int horizontalSpace = SGraphics::SRenderInfo::Width + 2 * SGraphics::SRenderInfo::Margin;
+		constexpr int verticalSpace = SGraphics::SRenderInfo::Height + 2 * SGraphics::SRenderInfo::Margin;
+
+		if (area.right - area.left < horizontalSpace || area.bottom - area.top < verticalSpace)
+		{
+			panel.ResetSamples();
+
+			return;
+		}
+
+		if (!panel.Initialize(graphics.device))
+		{
+
+			return;
+		}
+
+		const char* world = mVideoActive ? "Video" : hardwareWorld ? "GPU"
+		                                                           : "CPU";
+		const char* hud = !showHud ? "Off" : hardwareHud ? "GPU"
+		                                                 : "CPU";
+		const int sourceWidth = mVideoActive ? mVideoFrame->GetRectangle().width : mWidth;
+		const int sourceHeight = mVideoActive ? mVideoFrame->GetRectangle().height : mHeight;
+		panel.Refresh(graphics.context, world, hud, sourceWidth, sourceHeight, graphics.targetWidth, graphics.targetHeight, graphics.verifyRenderInfo);
+		constexpr int margin = SGraphics::SRenderInfo::Margin;
+		constexpr int width = SGraphics::SRenderInfo::Width, height = SGraphics::SRenderInfo::Height;
+		const D3D11_VIEWPORT viewport{ static_cast<float>(area.right - margin - width), static_cast<float>(area.top + margin), static_cast<float>(width), static_cast<float>(height), 0, 1 };
+		graphics.context->RSSetViewports(1, &viewport);
+		graphics.context->PSSetSamplers(0, 1, &graphics.pointSampler);
+		graphics.context->PSSetShader(graphics.pixelShader, nullptr, 0);
+		graphics.context->PSSetShaderResources(0, 1, &panel.image);
+		graphics.context->Draw(3, 0);
+		ID3D11ShaderResourceView* empty = nullptr;
+		graphics.context->PSSetShaderResources(0, 1, &empty);
 	}
 
 	// Replaces Windows 0047B9CE..0047C21E; bitmap origin does not affect placement.
@@ -894,6 +1335,13 @@ namespace NXSys2DApp
 		mVideoActive = false;
 		// Loading screens can still update after the next desktop has been created.
 		mPresentHud = bitmap == mWorldComposition;
+
+		if (bitmap == mWorldComposition && x == 0 && y == 0 && CaptureHardwareFrame(bitmap))
+			return;
+
+		ResolveHardwareFrame();
+		mHardwareFrame = false;
+		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
 		const int left = (std::max)(0, x);
 		const int top = (std::max)(0, y);
 		const int right = static_cast<int>((std::min)(static_cast<std::int64_t>(mWidth), static_cast<std::int64_t>(x) + bitmap->mRectangle.width));
@@ -942,6 +1390,9 @@ namespace NXSys2DApp
 	{
 		if (mPixels == nullptr || pixels == nullptr || !IsSupportedMode(width, height, 32) || (bits != 16 && bits != 24 && bits != 32) || redMask == 0 || greenMask == 0 || blueMask == 0)
 			return false;
+
+		ResolveHardwareFrame();
+		mHardwareFrame = false;
 
 		if (mVideoFrame == nullptr || mVideoFrame->GetRectangle().width != width || mVideoFrame->GetRectangle().height != height)
 		{

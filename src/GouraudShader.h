@@ -16,6 +16,20 @@ namespace NToolGouraudShader
 		std::int32_t x, y, u, v, brightness, red, green, blue;
 	};
 
+	// Windows scanline layout at 00555118; shared with the hardware pixel stage.
+	struct SScanline
+	{
+		std::int32_t x, width;
+
+		struct SAttribute
+		{
+			std::int32_t value, delta;
+		} attributes[6];
+	};
+
+	static_assert(sizeof(SScanline) == 56);
+	static_assert(offsetof(SScanline, attributes) == 8);
+
 	class CGouraudShader
 	{
 	  public:
@@ -49,4 +63,6 @@ namespace NToolGouraudShader
 	static_assert(offsetof(CGouraudShader, vertices) == (sizeof(void*) == 8 ? 28 : 16));
 	static_assert(offsetof(CGouraudShader, palette) == (sizeof(void*) == 8 ? 128 : 112));
 	static_assert(offsetof(CGouraudShader, skipRows) == (sizeof(void*) == 8 ? 148 : 128));
+
+	void ShadeSoftwarePrepared(CGouraudShader& shader, const SScanline* rows, std::uint32_t mode);
 }

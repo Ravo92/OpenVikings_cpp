@@ -259,7 +259,7 @@ namespace NC2InGameGuiMiscWindows
 				char name[260];
 				NC2Logic::GameControl_Misc_GetPlayerName(NC2Logic::gGameControl, other, true, name);
 				auto* button = TextButton(window, tab, name, 10001 + i, true, SelectedPage() == i + 1);
-				NC2InGameGuiBase::BaseToolTextButton_SetBackgroundColor(button, NC2E2::Tool_PlayerColors_GetColorRef(other < 20 ? Read<std::uint32_t>(NC2Logic::gGameControl, other * NC2Layout::RecordSize::GameControlPlayer + NC2Layout::GameControlPlayerOffset::ColorIdUnsigned) : 9));
+				NC2InGameGuiBase::BaseToolTextButton_SetBackgroundColor(button, static_cast<const NXBasics::SColorRGB*>(NC2E2::StaticHumanMisc_ColorIds_GetColorRef(other < 20 ? Read<std::uint32_t>(NC2Logic::gGameControl, other * NC2Layout::RecordSize::GameControlPlayer + NC2Layout::GameControlPlayerOffset::ColorIdUnsigned) : 9)));
 				Write<std::uint8_t>(button, NC2Layout::GuiTextButtonOffset::SkipOverwideCaptionFlag, 1);
 				Add(window, button);
 				tab.x += tab.width + 2;
@@ -471,7 +471,7 @@ namespace NC2InGameGuiMiscWindows
 				frame.PlaceInside(area);
 
 				if (fill)
-					bitmap->Draw_Box(frame, *NC2E2::Tool_PlayerColors_GetColorRef(other < 20 ? Read<std::uint32_t>(NC2Logic::gGameControl, other * NC2Layout::RecordSize::GameControlPlayer + NC2Layout::GameControlPlayerOffset::ColorIdUnsigned) : 9));
+					bitmap->Draw_Box(frame, *static_cast<const NXBasics::SColorRGB*>(NC2E2::StaticHumanMisc_ColorIds_GetColorRef(other < 20 ? Read<std::uint32_t>(NC2Logic::gGameControl, other * NC2Layout::RecordSize::GameControlPlayer + NC2Layout::GameControlPlayerOffset::ColorIdUnsigned) : 9)));
 
 				bitmap->Tool_Darken(frame);
 				NXBasics::CBitmap sub(bitmap, frame);
