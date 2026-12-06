@@ -20,6 +20,10 @@ namespace NRemaster::GameSetup::Startup
 
 	namespace
 	{
+		constexpr std::uint32_t ByzantineTribe = 3;
+		constexpr std::uint32_t NearbyHouseSearchRadius = 12;
+		constexpr std::uint32_t ByzantineBakerySearchRadius = 32;
+
 		SPlayerChoices startupChoices;
 		std::array<std::byte, 16> startupMap{ };
 		bool startupPending = false, loading = false;
@@ -95,9 +99,13 @@ namespace NRemaster::GameSetup::Startup
 				if (expanded)
 				{
 					// A foreign footprint may need a nearby anchor; retain native terrain/occupancy checks.
+					// The Byzantine bakery needs more room in compact skirmish settlements.
+					const auto purpose = static_cast<NC2Logic::EHouseType>(targetLogic);
+					const bool skirmishByzantineBakery = NC2Logic::gGameStaticVars.networkGame == 0 && selected == ByzantineTribe && (purpose == NC2Logic::EHouseType::Bakery00 || purpose == NC2Logic::EHouseType::Bakery01);
+					const auto radius = skirmishByzantineBakery ? ByzantineBakerySearchRadius : NearbyHouseSearchRadius;
 					std::uint32_t search[4] = { player, static_cast<std::uint32_t>(target), targetStage, 0 };
 
-					if (NC2Logic::CMapPathfinderElement::SearchOverMap(&point, 12, false, NC2Logic::Tool_HouseBuildPointSearchEvaluationFunction, search, false, player))
+					if (NC2Logic::CMapPathfinderElement::SearchOverMap(&point, radius, false, NC2Logic::Tool_HouseBuildPointSearchEvaluationFunction, search, false, player))
 					{
 						engineType = static_cast<std::uint32_t>(target);
 						stage = targetStage;
