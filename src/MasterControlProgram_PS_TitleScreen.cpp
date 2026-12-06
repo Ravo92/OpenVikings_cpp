@@ -5,6 +5,7 @@
 #include "GameProfile.h"
 #include "MasterControlProgram.h"
 #include "MasterPropertyManager.h"
+#include "RemasterLog.h"
 #include "SwitchIdentifiers.h"
 #include "WindowsVideoPlayer.h"
 #include "X2DApplication.h"
@@ -37,6 +38,8 @@ namespace
 	};
 
 	static STitleScreenStaticVars gTitleScreen{ };
+	// Remaster-only input latch; not part of the original static region or saved data.
+	static bool gTitleScreenMouseButtonDown = false;
 
 	// Repeated original bitmap allocation sequence; callers retain their lifetimes.
 	static NXBasics::CBitmap* TitleScreen_CreateBitmap(std::int32_t width, std::int32_t height, std::int32_t depth, void* memory)
@@ -121,7 +124,10 @@ namespace
 		NXBasics::Runtime_PrintString(pattern, "datax\\FMV\\%%s\\%s.%s", static_cast<const char*>(manager) + NC2Layout::TitleScreenManagerOffset::FmvStem, NRemaster::GetFmvFileExtension());
 
 		if (!NC2Logic::LanguageTool_GetFilename(pattern, fileName, false))
+		{
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "title_fmv_missing", "pattern=%s", pattern);
 			return false;
+		}
 
 		Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::ScreenBitmap)->Fill(NXBasics::SColorRGB(0, 0, 0));
 
@@ -139,6 +145,8 @@ namespace
 			video->Start();
 			Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive, video->IsPlaying() ? 1 : 0);
 		}
+
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "title_fmv_start", "file=%s playing=%u", fileName, static_cast<unsigned>(Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive)));
 
 		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive) == 0)
 			return false;
@@ -274,6 +282,7 @@ namespace
 		gTitleScreen.manager = manager;
 		std::memset(manager, 0, NC2Layout::ObjectSize::TitleScreenManager);
 		gTitleScreen.state = 0;
+		gTitleScreenMouseButtonDown = NXSysMouseManager::CMouseManager::sTheObjectPtr->IsAnyButtonDown();
 		Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode, 0);
 
 		if (NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("game_start_pre_picture_sequence"))
@@ -355,6 +364,10 @@ namespace
 	// Original function: FUN_00402a58.
 	static void TitleScreen_System_Update(void* manager)
 	{
+		const bool mouseButtonDown = NXSysMouseManager::CMouseManager::sTheObjectPtr->IsAnyButtonDown();
+		const bool mousePressed = mouseButtonDown && !gTitleScreenMouseButtonDown;
+		gTitleScreenMouseButtonDown = mouseButtonDown;
+
 		bool advance = Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode) != 0 && (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive) == 0 || !NWindowsVideo::CVideoPlayer::sTheObjectPtr->IsPlaying());
 
 		if (!advance && (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PostPictureSequence) != 0 || Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PrePictureSequence) != 0))
@@ -369,9 +382,10 @@ namespace
 
 		NXSysKeyManager::SKeyMessage message;
 
-		if ((NXSysKeyManager::CKeyManager::sTheObjectPtr->GetKey(message) && message.state != 0 && (message.TextCharacter() == SwitchIds::TitleScreenSkipKey::Space || message.keyCode == SwitchIds::TitleScreenSkipKey::Escape)) || NXSysMouseManager::CMouseManager::sTheObjectPtr->IsAnyButtonDown())
+		if ((NXSysKeyManager::CKeyManager::sTheObjectPtr->GetKey(message) && message.state != 0 && (message.TextCharacter() == SwitchIds::TitleScreenSkipKey::Space || message.keyCode == SwitchIds::TitleScreenSkipKey::Escape)) || mousePressed)
 		{
 			NXSysKeyManager::CKeyManager::sTheObjectPtr->Init();
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "title_input_skip", "mouse_press=%u fmv=%u next_intro=%u", static_cast<unsigned>(mousePressed), static_cast<unsigned>(Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode)), static_cast<unsigned>(Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::NextIntroPending)));
 			TitleScreen_ToNextMode(manager);
 		}
 		else
