@@ -14,10 +14,29 @@ index 465d4b9..5ccc302 100644
  if (DM_BUILD_EXAMPLES)
      add_subdirectory(examples)
 diff --git a/include/dmusic.h b/include/dmusic.h
-index 7165d1e..57f95b1 100644
+index 7165d1e..9fb4cfd 100644
 --- a/include/dmusic.h
 +++ b/include/dmusic.h
-@@ -364,6 +364,8 @@ DMAPI double DmSegment_getLength(DmSegment const* slf);
+@@ -313,6 +313,18 @@ typedef struct DmPerformance DmPerformance;
+ /// \return The same segment as was given in \p slf or `NULL` if \p slf is `NULL`.
+ DMAPI DmSegment* DmSegment_retain(DmSegment* slf);
+ 
++/// Windows Waves reverb parameters stored in an embedded audio path.
++typedef struct DmWavesReverb {
++	float input_gain;
++	float reverb_mix;
++	float reverb_time;
++	float high_frequency_ratio;
++} DmWavesReverb;
++
++/// Copies the embedded configuration; NOT_FOUND means no supported reverb path.
++DMAPI DmResult DmSegment_getWavesReverb(DmSegment const* slf, DmWavesReverb* reverb);
++DMAPI int DmSegment_hasSharedReverb(DmSegment const* slf);
++
+ /// \brief Subtract one from the reference count of a segment.
+ ///
+ /// If a call to this function reduces the reference count to zero, it also de-allocates the segment and
+@@ -364,6 +376,8 @@ DMAPI double DmSegment_getLength(DmSegment const* slf);
  /// \param slf[in] The segment to get the number of repeats of.
  /// \return The number of times the segment repeats or `0` if \p slf is `NULL`.
  DMAPI uint32_t DmSegment_getRepeats(DmSegment const* slf);
@@ -26,7 +45,15 @@ index 7165d1e..57f95b1 100644
  
  /// \}
  
-@@ -619,5 +621,8 @@ DMAPI DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t num
+@@ -613,11 +627,16 @@ DMAPI DmResult DmPerformance_playTransition(DmPerformance* slf,
+ /// \retval #DmResult_MEMORY_EXHAUSTED A dynamic memory allocation failed.
+ /// \retval #DmResult_MUTEX_ERROR An error occurred while trying to lock an internal mutex.
+ DMAPI DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t num, DmRenderOptions opts);
++/// Renders dry stereo PCM and its independent DLS reverb send with one clock advance.
++DMAPI DmResult DmPerformance_renderStereoBuses(DmPerformance* slf, float* dry, float* reverb, size_t frames);
+ 
+ /// \brief Set the playback volume of a performance
+ /// \note This only affects the output created when calling #DmPerformance_renderPcm.
  /// \param slf[in] The performance to set the volume of.
  /// \param vol The new volume to set (between 0 and 1).
  DMAPI void DmPerformance_setVolume(DmPerformance* slf, float vol);
@@ -46,10 +73,70 @@ index e575d1e..f9cc0f4 100644
 -DmArray_IMPLEMENT(DmSynthFontArray, DmSynthFont, tsf_close(itm->syn));
 +DmArray_IMPLEMENT(DmSynthFontArray, DmSynthFont, tsf_close(itm->syn); DmDls_release(itm->dls));
 diff --git a/src/Band.c b/src/Band.c
-index 9ccbabe..00862eb 100644
+index 9ccbabe..78c48bf 100644
 --- a/src/Band.c
 +++ b/src/Band.c
-@@ -118,7 +118,11 @@ DmResult DmBand_download(DmBand* slf, DmLoader* loader) {
+@@ -48,29 +48,39 @@ DmDlsInstrument* DmInstrument_getDlsInstrument(DmInstrument* slf) {
+ 		return NULL;
+ 	}
+ 
+-	uint32_t bank = (slf->patch & 0xFF00U) >> 8;
+-	uint32_t patch = slf->patch & 0xFFU;
+-
+-	DmDlsInstrument* ins = NULL;
+-	for (long long i = slf->dls->instrument_count-1; i >= 0; --i) {
+-		ins = &slf->dls->instruments[i];
+-
+-		// If it's the correct instrument, return it.
+-		// TODO(lmichaelis): Dirty fix for drum kit problems. Instead of choosing the first valid DLS instrument, we
+-		//                   chose the last valid one. This acts as if later instruments override previous ones and
+-		//                   thus prevents problems where the same channel is re-used multiple times, specifically in
+-		//                   Gothic 1, which assigns a drum kit and melodic instrument to the same channel. This works
+-		//                   in conjunction with the TSF creation in Dm_createHydra to prevent drum kit issues in G1.
+-		if ((ins->bank & 127) == bank && ins->patch == patch) {
+-			return ins;
++	const uint32_t bank = ((slf->patch >> 8) & 0x7f7fu) | (slf->patch & DmDls_DRUM_KIT);
++	const uint32_t program = slf->patch & 0x7fu;
++	for (size_t i = slf->dls->instrument_count; i > 0; --i) {
++		DmDlsInstrument* instrument = &slf->dls->instruments[i - 1];
++		if ((instrument->bank & 0x80007f7fu) == bank && instrument->patch == program) {
++			return instrument;
+ 		}
+ 	}
+ 
+-	Dm_report(DmLogLevel_WARN,
+-	          "DmBand: Instrument patch %d:%d not found in band '%s'",
+-	          bank,
+-	          patch,
+-	          slf->reference.name);
++	// Shipped custom collections can use a different bank than the score.
++	// Resolve their sole matching program explicitly, keeping its percussion kind.
++	if (slf->dls->instrument_count == 1) {
++		DmDlsInstrument* instrument = &slf->dls->instruments[0];
++		if (instrument->patch == program && (instrument->bank & DmDls_DRUM_KIT) == (bank & DmDls_DRUM_KIT)) {
++			Dm_report(DmLogLevel_DEBUG, "Using sole collection instrument for channel=%u patch=0x%08X", slf->channel, slf->patch);
++			return instrument;
++		}
++	}
++
++	// GM scores can request a variation absent from the installed GM collection.
++	const bool general_midi = (slf->options & DmInstrument_GENERAL_MIDI) != 0 || (slf->reference.file != NULL && strcmp(slf->reference.file, "gm.dls") == 0);
++	if (general_midi) {
++		for (size_t i = slf->dls->instrument_count; i > 0; --i) {
++			DmDlsInstrument* instrument = &slf->dls->instruments[i - 1];
++			if (instrument->bank == (bank & DmDls_DRUM_KIT) && instrument->patch == program) {
++				Dm_report(DmLogLevel_DEBUG, "Using GM base bank for channel=%u patch=0x%08X", slf->channel, slf->patch);
++				return instrument;
++			}
++		}
++	}
++
++	Dm_report(DmLogLevel_WARN, "Instrument not found: file=%s channel=%u patch=0x%08X", slf->reference.file != NULL ? slf->reference.file : "<no filename>", slf->channel, slf->patch);
++
+ 	return NULL;
+ }
+ 
+@@ -118,7 +128,11 @@ DmResult DmBand_download(DmBand* slf, DmLoader* loader) {
  
  		rv = DmLoader_getDownloadableSound(loader, &instrument->reference, &instrument->dls);
  		if (rv != DmResult_SUCCESS || instrument->dls == NULL) {
@@ -75,6 +162,26 @@ index 404fbec..32aacf6 100644
  	msg.segment.loop = 0;
  	rv = DmMessageList_add(&trans->messages, msg);
  	if (rv != DmResult_SUCCESS) {
+diff --git a/src/Dls.c b/src/Dls.c
+index 05a19f8..18e14b5 100644
+--- a/src/Dls.c
++++ b/src/Dls.c
+@@ -2,6 +2,15 @@
+ // SPDX-License-Identifier: MIT-Modern-Variant
+ #include "_Internal.h"
+ 
++// DLS uses two seven-bit bank bytes and a separate percussion flag.
++uint16_t DmDls_getSynthBank(uint32_t bank) {
++	uint16_t msb = (uint16_t) ((bank >> 8) & 0x7f);
++	uint16_t lsb = (uint16_t) (bank & 0x7f);
++	uint16_t percussion = (bank & DmDls_DRUM_KIT) ? 0x4000 : 0;
++
++	return (uint16_t) (percussion | (msb << 7) | lsb);
++}
++
+ DmResult DmDls_create(DmDls** slf) {
+ 	if (slf == NULL) {
+ 		return DmResult_INVALID_ARGUMENT;
 diff --git a/src/Loader.c b/src/Loader.c
 index bc60625..59f48a1 100644
 --- a/src/Loader.c
@@ -193,7 +300,7 @@ index 557f840..e468411 100644
  
  static DmMessageQueueItem* DmMessageQueue_getAt(DmMessageQueue* slf, size_t time, DmMessageType type) {
 diff --git a/src/Performance.c b/src/Performance.c
-index 36a059b..2ee859b 100644
+index 36a059b..790084e 100644
 --- a/src/Performance.c
 +++ b/src/Performance.c
 @@ -14,12 +14,26 @@ enum {
@@ -240,7 +347,7 @@ index 36a059b..2ee859b 100644
  	return DmResult_SUCCESS;
  }
  
-@@ -80,6 +96,7 @@ void DmPerformance_release(DmPerformance* slf) {
+@@ -80,13 +96,22 @@ void DmPerformance_release(DmPerformance* slf) {
  	DmMessageQueue_free(&slf->control_queue);
  	DmMessageQueue_free(&slf->music_queue);
  	DmSegment_release(slf->segment);
@@ -248,7 +355,13 @@ index 36a059b..2ee859b 100644
  	DmStyle_release(slf->style);
  	DmBand_release(slf->band);
  	DmSynth_free(&slf->synth);
-@@ -87,6 +104,8 @@ void DmPerformance_release(DmPerformance* slf) {
++	while (slf->pattern_states != NULL) {
++		DmPatternTrackState* state = slf->pattern_states;
++		slf->pattern_states = state->next;
++		DmStyle_release(state->style);
++		Dm_free(state);
++	}
+ 	Dm_free(slf);
  }
  
  static uint32_t Dm_getBoundaryOffset(DmPerformance* slf, DmTiming timing) {
@@ -257,7 +370,7 @@ index 36a059b..2ee859b 100644
  	uint32_t timing_unit_length = 0;
  
  	switch (timing) {
-@@ -106,8 +125,8 @@ static uint32_t Dm_getBoundaryOffset(DmPerformance* slf, DmTiming timing) {
+@@ -106,8 +131,8 @@ static uint32_t Dm_getBoundaryOffset(DmPerformance* slf, DmTiming timing) {
  	uint32_t delay = 0;
  	uint32_t offset = slf->time - slf->segment_start;
  
@@ -268,7 +381,7 @@ index 36a059b..2ee859b 100644
  	}
  
  	return slf->time + delay;
-@@ -123,19 +142,20 @@ DmResult DmPerformance_playSegment(DmPerformance* slf, DmSegment* sgt, DmTiming
+@@ -123,19 +148,20 @@ DmResult DmPerformance_playSegment(DmPerformance* slf, DmSegment* sgt, DmTiming
  		return DmResult_INVALID_ARGUMENT;
  	}
  
@@ -297,7 +410,7 @@ index 36a059b..2ee859b 100644
  
  	(void) mtx_unlock(&slf->lock);
  	return DmResult_SUCCESS;
-@@ -204,8 +224,17 @@ static uint32_t fixup_scale(uint32_t scale, uint8_t scale_root) {
+@@ -204,8 +230,17 @@ static uint32_t fixup_scale(uint32_t scale, uint8_t scale_root) {
  	return scale;
  }
  
@@ -317,7 +430,7 @@ index 36a059b..2ee859b 100644
  
  	// Make sure the octave is not negative. If it is, transpose it up, and save the note offset.
  	// TODO: Not sure what this actually does
-@@ -228,8 +257,7 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
+@@ -228,8 +263,7 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
  	if (mode & DmPlayMode_CHORD_ROOT) {
  		root = chord.chord_root;
  	} else if (mode & DmPlayMode_KEY_ROOT) {
@@ -327,7 +440,7 @@ index 36a059b..2ee859b 100644
  	}
  
  	// Now, to the meat of the routine: Determine the actual note position based on the chord and scale patterns!
-@@ -253,7 +281,7 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
+@@ -253,7 +287,7 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
  	uint16_t scale_position = (value & 0x0070) >> 4; // Make sure scale position < 8
  
  	int16_t note_accidentals = value & 0x000f;
@@ -336,7 +449,7 @@ index 36a059b..2ee859b 100644
  		note_accidentals -= 16;
  	}
  
-@@ -329,13 +357,11 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
+@@ -329,13 +363,11 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
  	note_value -= 1; // The loop counts one too many semitones (?)
  	note_value = note_value + note_offset;
  
@@ -355,7 +468,7 @@ index 36a059b..2ee859b 100644
  
  	return note_value;
  }
-@@ -344,6 +370,7 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
+@@ -344,6 +376,7 @@ static int DmPerformance_musicValueToMidi(struct DmSubChord chord, DmPlayModeFla
  
  static DmResult DmPattern_generateNoteMessages(DmPart* part,
                                                 struct DmSubChord chord,
@@ -363,7 +476,7 @@ index 36a059b..2ee859b 100644
                                                 uint32_t time,
                                                 uint32_t variation,
                                                 uint32_t channel,
-@@ -362,7 +389,7 @@ static DmResult DmPattern_generateNoteMessages(DmPart* part,
+@@ -362,7 +395,7 @@ static DmResult DmPattern_generateNoteMessages(DmPart* part,
  
  		int midi = note.music_value;
  		if (flags != DmPlayMode_FIXED) {
@@ -372,7 +485,7 @@ index 36a059b..2ee859b 100644
  		}
  
  		if (midi < 0) {
-@@ -442,13 +469,15 @@ DmPattern_generateControlChangeCurve(DmCurve* curve, uint32_t time, uint32_t cha
+@@ -442,13 +475,15 @@ DmPattern_generateControlChangeCurve(DmCurve* curve, uint32_t time, uint32_t cha
  		return DmResult_SUCCESS;
  	}
  
@@ -392,9 +505,45 @@ index 36a059b..2ee859b 100644
  		msg.time = 0;
  
  		msg.type = DmMessage_CONTROL;
-@@ -475,20 +504,22 @@ DmPattern_generateControlChangeCurve(DmCurve* curve, uint32_t time, uint32_t cha
+@@ -457,6 +492,8 @@ DmPattern_generateControlChangeCurve(DmCurve* curve, uint32_t time, uint32_t cha
+ 		msg.control.value = value / 127.f;
+ 		msg.control.reset = curve->flags & DmCurveFlags_RESET;
+ 		msg.control.reset_value = curve->reset_value / 127.f;
++		uint64_t until = (uint64_t) time + curve->duration + curve->reset_duration;
++		msg.control.reset_until = until > UINT32_MAX ? UINT32_MAX : (uint32_t) until;
+ 
+ 		// Optimization: Don't emit a message if the value is the same as the previous one.
+ 		if (msg.control.value == prev) {
+@@ -474,21 +511,49 @@ DmPattern_generateControlChangeCurve(DmCurve* curve, uint32_t time, uint32_t cha
+ 	return DmResult_SUCCESS;
  }
  
++static DmResult DmPattern_generatePressureCurve(DmCurve* curve, uint32_t time, uint32_t channel, DmMessageQueue* out) {
++	if (curve->start_value < 0 || curve->start_value > 127 || curve->end_value < 0 || curve->end_value > 127) return DmResult_FILE_CORRUPT;
++	float previous = -1;
++	uint32_t steps = curve->duration / DmInt_CURVE_SPACING + (curve->duration % DmInt_CURVE_SPACING != 0);
++	for (uint32_t i = 0; i <= steps; ++i) {
++		uint32_t offset = i == steps ? curve->duration : i * DmInt_CURVE_SPACING;
++		float phase = curve->duration == 0 ? 1.0f : (float) offset / curve->duration;
++		float value = DmCurve_lerp(curve, phase) / 127.0f;
++		if (value == previous) continue;
++		DmMessage message = {0};
++		message.type = DmMessage_PRESSURE;
++		message.pressure.channel = channel;
++		message.pressure.key = -1;
++		message.pressure.value = value;
++		message.pressure.reset = (curve->flags & DmCurveFlags_RESET) != 0;
++		message.pressure.reset_value = clamp_s32(curve->reset_value, 0, 127) / 127.0f;
++		uint64_t until = (uint64_t) time + curve->duration + curve->reset_duration;
++		message.pressure.reset_until = until > UINT32_MAX ? UINT32_MAX : (uint32_t) until;
++		DmResult rv = DmMessageQueue_add(out, &message, time + offset, DmQueueConflict_APPEND);
++		if (rv != DmResult_SUCCESS) return rv;
++		previous = value;
++	}
++
++	return DmResult_SUCCESS;
++}
++
  static DmResult DmPattern_generatePitchBendCurve(DmCurve* curve, uint32_t time, uint32_t channel, DmMessageQueue* out) {
 -	int prev = curve->start_value;
 -	for (uint32_t k = 0; k < (curve->duration / DmInt_CURVE_SPACING); ++k) {
@@ -420,7 +569,24 @@ index 36a059b..2ee859b 100644
  
  		// Optimization: Don't emit a message if the value is the same as the previous one.
  		if (msg.pitch_bend.value == prev) {
-@@ -590,7 +621,9 @@ static DmResult DmPattern_generateMessages(DmPattern* slf,
+@@ -530,12 +595,11 @@ static DmResult DmPattern_generateCurveMessages(DmPart* part,
+ 			rv = DmPattern_generateControlChangeCurve(&curve, time + start, channel, out);
+ 			break;
+ 		case DmCurveType_MONO_AFTERTOUCH:
++			rv = DmPattern_generatePressureCurve(&curve, time + start, channel, out);
++			break;
+ 		case DmCurveType_POLY_AFTERTOUCH:
+-			// NOTE(lmichaelis): This is MIDI CC 2 (Breath Controller) and MIDI CC 4 (Foot Pedal). Neither are
+-			//                   implemented in TSF and only CC 2 is implemented in FluidSynth with some caveats.
+-			Dm_report(DmLogLevel_WARN,
+-			          "DmPerformance: Curve type %d not implemented (midi channel pressure)",
+-			          curve.event_type);
++			// The SDK reserves cc_data for controllers; do not guess a polyphonic key.
++			Dm_report(DmLogLevel_WARN, "Polyphonic pressure curve key encoding is not established; raw MIDI polyphonic pressure is supported");
+ 			break;
+ 		}
+ 
+@@ -590,7 +654,9 @@ static DmResult DmPattern_generateMessages(DmPattern* slf,
  		}
  
  		uint32_t variation_id = (uint32_t) variation[pref->variation_lock_id];
@@ -431,16 +597,39 @@ index 36a059b..2ee859b 100644
  
  		// Now we need to select the correct sub-chord to use for the pattern
  		// by comparing against the sub-chord level of the pattern. By default,
-@@ -604,7 +637,7 @@ static DmResult DmPattern_generateMessages(DmPattern* slf,
+@@ -604,12 +670,12 @@ static DmResult DmPattern_generateMessages(DmPattern* slf,
  		}
  
  		// Now we can create the actual messages for the pattern.
 -		DmResult rv = DmPattern_generateNoteMessages(part, level, time, variation_id, pref->logical_part_id, out);
-+		DmResult rv = DmPattern_generateNoteMessages(part, level, chord->key_root, time, variation_id, pref->logical_part_id, out);
++		DmResult rv = DmPattern_generateNoteMessages(part, level, chord->key_root, time, variation_id, pref->channel, out);
  		if (rv != DmResult_SUCCESS) {
  			return rv;
  		}
-@@ -673,6 +706,12 @@ static void DmPerformance_handleCommandMessage(DmPerformance* slf, DmMessage_Com
+ 
+-		rv = DmPattern_generateCurveMessages(part, time, variation_id, pref->logical_part_id, out);
++		rv = DmPattern_generateCurveMessages(part, time, variation_id, pref->channel, out);
+ 		if (rv != DmResult_SUCCESS) {
+ 			return rv;
+ 		}
+@@ -625,6 +691,7 @@ static DmResult DmPerformance_playPattern(DmPerformance* slf, DmPattern* pttn) {
+ 	          slf->time / Dm_getMeasureLength(slf->time_signature) + 1,
+ 	          pttn->length_measures);
+ 
++	DmSynth_resetPressure(&slf->synth, slf->time);
+ 	// Stop any already playing pattern.
+ 	DmMessageQueue_clear(&slf->music_queue);
+ 	DmSynth_sendNoteOffEverything(&slf->synth);
+@@ -641,7 +708,7 @@ static DmResult DmPerformance_playPattern(DmPerformance* slf, DmPattern* pttn) {
+ 	DmMessage msg;
+ 	msg.type = DmMessage_COMMAND;
+ 	msg.command.command = DmCommand_GROOVE;
+-	msg.command.groove_level = slf->groove;
++	msg.command.groove_level = (uint8_t) clamp_s32(slf->groove, pttn->destination_groove_bottom, pttn->destination_groove_top);
+ 	msg.command.groove_range = slf->groove_range;
+ 	msg.command.repeat_mode = DmPatternSelect_RANDOM;
+ 	msg.command.beat = 0;
+@@ -673,6 +740,12 @@ static void DmPerformance_handleCommandMessage(DmPerformance* slf, DmMessage_Com
  		Dm_report(DmLogLevel_WARN, "DmPerformance: Command message with command %d not implemented", msg->command);
  	}
  
@@ -453,7 +642,7 @@ index 36a059b..2ee859b 100644
  	DmPattern* pttn = DmStyle_getRandomPattern(slf->style, slf->groove, msg->command);
  	if (pttn == NULL) {
  		Dm_report(DmLogLevel_INFO, "DmPerformance: No suitable pattern found. Silence ensues ...", msg->command);
-@@ -685,6 +724,10 @@ static void DmPerformance_handleCommandMessage(DmPerformance* slf, DmMessage_Com
+@@ -685,7 +758,12 @@ static void DmPerformance_handleCommandMessage(DmPerformance* slf, DmMessage_Com
  static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_SegmentChange* msg) {
  	DmSegment* sgt = msg->segment;
  	DmSegment_release(slf->segment);
@@ -462,9 +651,11 @@ index 36a059b..2ee859b 100644
 +		slf->pending_segment_time = slf->pending_segment_time > slf->time ? slf->pending_segment_time - slf->time : 0;
 +	}
  
++	DmSynth_resetPressure(&slf->synth, slf->time);
  	// Get rid of the currently playing segment.
  	DmMessageQueue_clear(&slf->control_queue);
-@@ -697,26 +740,36 @@ static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_Seg
+ 	DmMessageQueue_clear(&slf->music_queue);
+@@ -697,57 +775,85 @@ static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_Seg
  		DmBand_release(slf->band);
  
  		slf->time = 0;
@@ -502,7 +693,13 @@ index 36a059b..2ee859b 100644
  
  	for (size_t i = 0; i < sgt->messages.length; ++i) {
  		DmMessage* m = &sgt->messages.data[i];
-@@ -727,27 +780,43 @@ static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_Seg
+ 
+ 		// Messages that begin at time -1 should be scheduled at the start of the performance
++		DmMessage initial = *m;
+ 		if (m->time == 0xffffffff) {
+-			m->time = start;
++			initial.time = start;
++			m = &initial;
  		}
  
  		// Messages occur before the indicated start offset or after the end offset are cut out.
@@ -528,7 +725,7 @@ index 36a059b..2ee859b 100644
  
 -		if (m->type != DmMessage_NOTE) {
 -			DmMessageQueue_add(&slf->control_queue, m, mt, DmQueueConflict_REPLACE);
-+		if (m->type == DmMessage_NOTE || m->type == DmMessage_CONTROL || m->type == DmMessage_PITCH_BEND) {
++		if (m->type == DmMessage_NOTE || m->type == DmMessage_CONTROL || m->type == DmMessage_PITCH_BEND || m->type == DmMessage_PRESSURE) {
 +			// Instrument/tempo/chord updates precede simultaneous sequence notes.
 +			DmMessageQueue_add(&slf->music_queue, m, mt, DmQueueConflict_APPEND);
  		} else {
@@ -557,7 +754,7 @@ index 36a059b..2ee859b 100644
  
  	slf->segment = DmSegment_retain(sgt);
  	slf->segment_start = slf->time;
-@@ -757,15 +826,63 @@ static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_Seg
+@@ -757,15 +863,98 @@ static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_Seg
  		DmMessage m;
  		m.type = DmMessage_SEGMENT;
  		m.time = 0;
@@ -572,13 +769,31 @@ index 36a059b..2ee859b 100644
 +		memset(&done, 0, sizeof done);
 +		done.type = DmMessage_SEGMENT;
 +		DmMessageQueue_add(&slf->control_queue, &done, slf->time + end - start, DmQueueConflict_KEEP);
-+	}
-+}
-+
+ 	}
+ }
+ 
 +static void DmPerformance_handlePatternTrack(DmPerformance* slf, DmMessage_PatternTrack* msg) {
 +	DmPattern* pattern = &msg->style->patterns.data[0];
 +	uint32_t length = Dm_getMeasureLength(pattern->time_signature) * pattern->length_measures;
 +	if (length == 0) return;
++	DmPatternTrackState* state = slf->pattern_states;
++	while (state != NULL && state->style != msg->style) {
++		state = state->next;
++	}
++	if (state == NULL) {
++		state = Dm_alloc(sizeof *state);
++		if (state == NULL) {
++			Dm_report(DmLogLevel_ERROR, "Pattern variation-state allocation failed");
++			return;
++		}
++		state->style = DmStyle_retain(msg->style);
++		state->iteration = 0;
++		state->next = slf->pattern_states;
++		slf->pattern_states = state;
++	}
++	// SDK PERSIST_CONTROL retains variation state after this track stops.
++	if (msg->iteration == 0 && (pattern->flags & 1u) == 0) state->iteration = 0;
++	uint32_t iteration = state->iteration + msg->seek / length;
 +	uint32_t seek = msg->seek % length;
 +	DmMessageQueue pending = {0};
 +	DmResult rv = DmMessageQueue_init(&pending);
@@ -587,22 +802,39 @@ index 36a059b..2ee859b 100644
 +		return;
 +	}
 +	if (msg->style->bands.length != 0) DmSynth_sendBandUpdate(&slf->synth, msg->style->bands.data[0]);
-+	rv = DmPattern_generateMessages(pattern, msg->style, &slf->chord, 0, msg->iteration + msg->seek / length, &pending);
++	rv = DmPattern_generateMessages(pattern, msg->style, &slf->chord, 0, iteration, &pending);
 +	DmMessage event;
 +	while (rv == DmResult_SUCCESS && DmMessageQueue_get(&pending, &event)) {
-+		if (event.time >= seek) rv = DmMessageQueue_add(&slf->music_queue, &event, slf->time + event.time - seek, DmQueueConflict_APPEND);
++		bool pressure = event.type == DmMessage_PRESSURE;
++		bool reverb = event.type == DmMessage_CONTROL && event.control.control == 91;
++		if (pressure || reverb) {
++			// Generated curves use pattern-local time; reset windows use performance time.
++			uint32_t until = pressure ? event.pressure.reset_until : event.control.reset_until;
++			uint64_t rebased = until >= seek ? (uint64_t) slf->time + until - seek : 0;
++			uint32_t expiry = rebased > UINT32_MAX ? UINT32_MAX : (uint32_t) rebased;
++			if (pressure) {
++				event.pressure.reset_until = expiry;
++				if (until < seek) event.pressure.reset = false;
++			} else {
++				event.control.reset_until = expiry;
++				if (until < seek) event.control.reset = false;
++			}
++		}
++		// Reconstruct these continuous values when entering after the pattern start.
++		if (event.time >= seek || pressure || reverb) rv = DmMessageQueue_add(&slf->music_queue, &event, slf->time + (event.time >= seek ? event.time - seek : 0), DmQueueConflict_APPEND);
 +		DmMessageQueue_pop(&pending);
- 	}
++	}
 +	DmMessageQueue_free(&pending);
 +	if (rv != DmResult_SUCCESS) { Dm_report(DmLogLevel_ERROR, "Pattern track synthesis failed: %d", rv); return; }
 +	DmMessage next;
 +	memset(&next, 0, sizeof next);
 +	next.type = DmMessage_PATTERN_TRACK;
 +	next.pattern_track.style = msg->style;
-+	next.pattern_track.iteration = msg->iteration + msg->seek / length + 1;
++	state->iteration = iteration + 1;
++	next.pattern_track.iteration = state->iteration;
 +	DmMessageQueue_add(&slf->control_queue, &next, slf->time + length - seek, DmQueueConflict_APPEND);
- }
- 
++}
++
  static void DmPerformance_handleMessage(DmPerformance* slf, DmMessage* msg) {
  	switch (msg->type) {
 +	case DmMessage_TIME_SIGNATURE:
@@ -623,10 +855,29 @@ index 36a059b..2ee859b 100644
  	case DmMessage_SEGMENT:
  		if (msg->segment.segment) {
  			Dm_report(DmLogLevel_TRACE,
-@@ -873,6 +990,13 @@ static void DmPerformance_handleMessage(DmPerformance* slf, DmMessage* msg) {
+@@ -846,6 +1035,7 @@ static void DmPerformance_handleMessage(DmPerformance* slf, DmMessage* msg) {
+ 		          msg->control.value);
+ 
+ 		DmSynth_sendControl(&slf->synth, msg->control.channel, msg->control.control, msg->control.value);
++		if (msg->control.control == 91) DmSynth_setReverbReset(&slf->synth, &msg->control);
+ 
+ 		if (msg->control.reset) {
+ 			DmSynth_sendControlReset(&slf->synth, msg->control.channel, msg->control.control, msg->control.reset_value);
+@@ -853,6 +1043,9 @@ static void DmPerformance_handleMessage(DmPerformance* slf, DmMessage* msg) {
+ 			DmSynth_sendControlReset(&slf->synth, msg->control.channel, msg->control.control, msg->control.value);
+ 		}
+ 
++		break;
++	case DmMessage_PRESSURE:
++		DmSynth_sendPressure(&slf->synth, &msg->pressure);
+ 		break;
+ 	case DmMessage_PITCH_BEND:
+ 		Dm_report(DmLogLevel_TRACE,
+@@ -873,7 +1066,14 @@ static void DmPerformance_handleMessage(DmPerformance* slf, DmMessage* msg) {
  	}
  }
  
+-DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRenderOptions opts) {
 +static void DmPerformance_advanceTime(DmPerformance* slf, size_t frames) {
 +	double ticks = slf->time_fraction + (double) frames * Dm_getTicksPerSample(slf->time_signature, slf->tempo, slf->sample_rate);
 +	uint32_t whole = (uint32_t) ticks;
@@ -634,10 +885,11 @@ index 36a059b..2ee859b 100644
 +	slf->time_fraction = ticks - whole;
 +}
 +
- DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRenderOptions opts) {
++static DmResult DmPerformance_renderBuses(DmPerformance* slf, void* buf, float* reverb, size_t len, DmRenderOptions opts) {
  	if (slf == NULL || buf == NULL) {
  		return DmResult_INVALID_ARGUMENT;
-@@ -896,8 +1020,9 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
+ 	}
+@@ -896,8 +1096,9 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
  
  		bool ok_ctrl = DmMessageQueue_get(&slf->control_queue, &msg_ctrl);
  		bool ok_midi = DmMessageQueue_get(&slf->music_queue, &msg_midi);
@@ -648,7 +900,7 @@ index 36a059b..2ee859b 100644
  			// No more messages to process.
  			break;
  		}
-@@ -910,28 +1035,26 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
+@@ -910,41 +1111,44 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
  		}
  
  		DmMessage msg;
@@ -694,7 +946,11 @@ index 36a059b..2ee859b 100644
  
  		// Render the samples from now until the message occurs and advance the buffer pointer
  		// and time and sample counters.
-@@ -941,10 +1064,14 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
+ 		if (offset_samples > 0) {
+-			size_t bytes_rendered = DmSynth_render(&slf->synth, buf, offset_samples, opts);
++			size_t bytes_rendered = DmSynth_renderBuses(&slf->synth, buf, reverb, offset_samples, opts);
+ 			buf = (uint8_t*) buf + bytes_rendered;
++			if (reverb != NULL) reverb += offset_samples;
  		}
  
  		sample += offset_samples;
@@ -711,25 +967,40 @@ index 36a059b..2ee859b 100644
  			DmMessageQueue_pop(&slf->control_queue);
  		} else {
  			DmMessageQueue_pop(&slf->music_queue);
-@@ -954,13 +1081,11 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
+@@ -954,17 +1158,26 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
  		DmMessage_free(&msg);
  	}
  
--	(void) mtx_unlock(&slf->lock);
--
--	// Render the remaining samples
--	uint32_t remaining_samples = (uint32_t) (len - sample);
 +	// Render and advance under the same lock as all preceding messages.
 +	size_t remaining_samples = len - sample;
- 	(void) DmSynth_render(&slf->synth, buf, remaining_samples, opts);
++	(void) DmSynth_renderBuses(&slf->synth, buf, reverb, remaining_samples, opts);
++	DmPerformance_advanceTime(slf, remaining_samples / channels);
+ 	(void) mtx_unlock(&slf->lock);
+ 
+-	// Render the remaining samples
+-	uint32_t remaining_samples = (uint32_t) (len - sample);
+-	(void) DmSynth_render(&slf->synth, buf, remaining_samples, opts);
 -	slf->time +=
 -	    Dm_getDurationForSampleCount(remaining_samples, slf->time_signature, slf->tempo, slf->sample_rate, channels);
-+	DmPerformance_advanceTime(slf, remaining_samples / channels);
-+	(void) mtx_unlock(&slf->lock);
- 
+-
  	return DmResult_SUCCESS;
  }
-@@ -1003,3 +1128,28 @@ void DmPerformance_setVolume(DmPerformance* slf, float vol) {
+ 
++DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRenderOptions opts) {
++
++	return DmPerformance_renderBuses(slf, buf, NULL, len, opts);
++}
++
++DmResult DmPerformance_renderStereoBuses(DmPerformance* slf, float* dry, float* reverb, size_t frames) {
++	if (reverb == NULL || dry == reverb || frames > SIZE_MAX / 2) return DmResult_INVALID_ARGUMENT;
++
++	return DmPerformance_renderBuses(slf, dry, reverb, frames * 2, DmRender_FLOAT | DmRender_STEREO);
++}
++
+ DmResult
+ DmPerformance_playTransition(DmPerformance* slf, DmSegment* sgt, DmEmbellishmentType embellishment, DmTiming timing) {
+ 	if (slf == NULL || sgt == NULL) {
+@@ -1003,3 +1216,28 @@ void DmPerformance_setVolume(DmPerformance* slf, float vol) {
  
  	DmSynth_setVolume(&slf->synth, vol);
  }
@@ -759,10 +1030,34 @@ index 36a059b..2ee859b 100644
 +	return DmResult_SUCCESS;
 +}
 diff --git a/src/Segment.c b/src/Segment.c
-index debbc48..2877c6d 100644
+index debbc48..a830478 100644
 --- a/src/Segment.c
 +++ b/src/Segment.c
-@@ -21,7 +21,6 @@ DmResult DmSegment_create(DmSegment** slf) {
+@@ -2,6 +2,23 @@
+ // SPDX-License-Identifier: MIT-Modern-Variant
+ #include "_Internal.h"
+ 
++int DmSegment_hasSharedReverb(DmSegment const* slf) {
++
++	return slf != NULL && slf->shared_reverb && !slf->unsupported_audio_path;
++}
++
++DmResult DmSegment_getWavesReverb(DmSegment const* slf, DmWavesReverb* reverb) {
++	if (slf == NULL || reverb == NULL) {
++		return DmResult_INVALID_ARGUMENT;
++	}
++	if (!slf->has_reverb || slf->unsupported_audio_path) {
++		return DmResult_NOT_FOUND;
++	}
++	*reverb = slf->reverb;
++
++	return DmResult_SUCCESS;
++}
++
+ DmResult DmSegment_create(DmSegment** slf) {
+ 	if (slf == NULL) {
+ 		return DmResult_INVALID_ARGUMENT;
+@@ -21,7 +38,6 @@ DmResult DmSegment_create(DmSegment** slf) {
  
  DmSegment* DmSegment_retain(DmSegment* slf) {
  	if (slf == NULL) {
@@ -770,7 +1065,7 @@ index debbc48..2877c6d 100644
  		return NULL;
  	}
  
-@@ -31,7 +30,6 @@ DmSegment* DmSegment_retain(DmSegment* slf) {
+@@ -31,7 +47,6 @@ DmSegment* DmSegment_retain(DmSegment* slf) {
  
  void DmSegment_release(DmSegment* slf) {
  	if (slf == NULL) {
@@ -778,7 +1073,7 @@ index debbc48..2877c6d 100644
  		return;
  	}
  
-@@ -59,7 +57,9 @@ DmResult DmSegment_download(DmSegment* slf, DmLoader* loader) {
+@@ -59,7 +74,9 @@ DmResult DmSegment_download(DmSegment* slf, DmLoader* loader) {
  	for (size_t i = 0; i < slf->messages.length; ++i) {
  		DmMessage* msg = slf->messages.data + i;
  
@@ -789,7 +1084,7 @@ index debbc48..2877c6d 100644
  			rv = DmBand_download(msg->band.band, loader);
  		} else if (msg->type == DmMessage_STYLE) {
  			rv = DmLoader_getStyle(loader, &msg->style.reference, &msg->style.style);
-@@ -76,7 +76,7 @@ DmResult DmSegment_download(DmSegment* slf, DmLoader* loader) {
+@@ -76,7 +93,7 @@ DmResult DmSegment_download(DmSegment* slf, DmLoader* loader) {
  		}
  	}
  
@@ -798,7 +1093,7 @@ index debbc48..2877c6d 100644
  	return rv;
  }
  
-@@ -137,3 +137,7 @@ uint32_t DmSegment_getRepeats(DmSegment const* slf) {
+@@ -137,3 +154,7 @@ uint32_t DmSegment_getRepeats(DmSegment const* slf) {
  
  	return slf->repeats;
  }
@@ -822,7 +1117,7 @@ index 9a857fc..d35940f 100644
  
  	// Select a random pattern according to the current groove level.
 diff --git a/src/Synth.c b/src/Synth.c
-index 0e1026b..3df6249 100644
+index 0e1026b..f5b9610 100644
 --- a/src/Synth.c
 +++ b/src/Synth.c
 @@ -80,7 +80,8 @@ static DmResult DmSynth_updateFonts(DmSynth* slf, DmBand* band) {
@@ -873,11 +1168,234 @@ index 0e1026b..3df6249 100644
  		}
  	}
  
+@@ -162,6 +167,9 @@ static DmResult DmSynth_assignInstrumentChannels(DmSynth* slf, DmBand* band) {
+ 			chan->reset_pan = DmInt_PAN_CENTER;
+ 			chan->reset_pitch = DmInt_PITCH_BEND_NEUTRAL;
+ 			chan->transpose = 0;
++			chan->controls[7] = chan->controls[11] = 1;
++			chan->controls[10] = 0.5f;
++			chan->controls[91] = 40.0f / 127.0f;
+ 		}
+ 
+ 		DmSynthFont* fnt = DmSynth_getFont(slf, ins);
+@@ -172,11 +180,38 @@ static DmResult DmSynth_assignInstrumentChannels(DmSynth* slf, DmBand* band) {
+ 			continue;
+ 		}
+ 
+-		uint32_t bank = (ins->patch & 0xFF00U) >> 8;
+-		uint32_t patch = ins->patch & 0xFFU;
++		const DmDlsInstrument* instrument = DmInstrument_getDlsInstrument(ins);
++		if (instrument == NULL) {
++			chan->font = NULL;
++			continue;
++		}
++
+ 
++		const uint16_t bank = DmDls_getSynthBank(instrument->bank);
+ 		tsf_set_volume(fnt->syn, slf->volume);
+-		tsf_channel_set_bank_preset(fnt->syn, (int) ins->channel, (int) bank, (int) patch);
++		if (!tsf_channel_set_bank_preset(fnt->syn, (int) ins->channel, bank, (int) instrument->patch)) {
++			Dm_report(DmLogLevel_ERROR, "Resolved instrument missing from synthesizer: channel=%u bank=%u program=%u", ins->channel, (unsigned) bank, instrument->patch);
++			chan->font = NULL;
++			continue;
++		}
++
++		if (ins->options & DmInstrument_VALID_PITCH_RANGE) {
++			tsf_channel_set_pitchrange(fnt->syn, chan->channel, (float) ins->pitch_range);
++		}
++
++		if (ins->options & DmInstrument_VALID_TRANSPOSE) chan->transpose = ins->transpose;
++		if (ins->options & DmInstrument_VALID_PAN) chan->controls[10] = ins->pan / 127.0f;
++		if (ins->options & DmInstrument_VALID_VOLUME) chan->controls[7] = ins->volume / 127.0f;
++		for (int key = 0; key < 128; ++key) {
++			tsf_channel_set_pressure(fnt->syn, chan->channel, key, 0);
++		}
++		for (int key = -1; key < 128; ++key) {
++			int note = key < 0 ? -1 : key + chan->transpose;
++			if ((key < 0 || note >= 0) && note < 128) tsf_channel_set_pressure(fnt->syn, chan->channel, note, chan->pressure[key + 1]);
++		}
++		for (int control = 0; control < 128; ++control) {
++			tsf_channel_set_dls_control(fnt->syn, chan->channel, control, chan->controls[control]);
++		}
+ 
+ 		// Update the instrument's properties
+ 		if (ins->options & DmInstrument_VALID_PAN) {
+@@ -219,8 +254,48 @@ void DmSynth_sendBandUpdate(DmSynth* slf, DmBand* band) {
+ 	}
+ }
+ 
++void DmSynth_sendPressure(DmSynth* slf, const DmMessage_Pressure* pressure) {
++	if (slf == NULL || pressure->channel >= slf->channels_len || pressure->key < -1 || pressure->key > 127) return;
++	DmSynthChannel* chan = &slf->channels[pressure->channel];
++	unsigned index = (unsigned) (pressure->key + 1);
++	chan->pressure[index] = pressure->value;
++	chan->pressure_reset[index].active = pressure->reset;
++	chan->pressure_reset[index].value = pressure->reset_value;
++	chan->pressure_reset[index].until = pressure->reset_until;
++	int key = pressure->key < 0 ? -1 : pressure->key + chan->transpose;
++	if (chan->font != NULL && (pressure->key < 0 || key >= 0) && key < 128) tsf_channel_set_pressure(chan->font->syn, chan->channel, key, pressure->value);
++}
++
++void DmSynth_resetPressure(DmSynth* slf, uint32_t time) {
++	for (size_t i = 0; i < slf->channels_len; ++i) {
++		DmSynthChannel* chan = &slf->channels[i];
++		for (unsigned key = 0; key < 130; ++key) {
++			if (chan->pressure_reset[key].active && time <= chan->pressure_reset[key].until) {
++				float value = chan->pressure_reset[key].value;
++				if (key == 129) {
++					chan->controls[91] = value;
++					if (chan->font != NULL) tsf_channel_set_dls_control(chan->font->syn, chan->channel, 91, value);
++				} else {
++					chan->pressure[key] = value;
++					int note = key == 0 ? -1 : (int) key - 1 + chan->transpose;
++					if (chan->font != NULL && (key == 0 || note >= 0) && note < 128) tsf_channel_set_pressure(chan->font->syn, chan->channel, note, value);
++				}
++			}
++			chan->pressure_reset[key].active = false;
++		}
++	}
++}
++
++void DmSynth_setReverbReset(DmSynth* slf, const DmMessage_Control* control) {
++	if (slf == NULL || control->channel >= slf->channels_len) return;
++	DmSynthChannel* chan = &slf->channels[control->channel];
++	chan->pressure_reset[129].active = control->reset;
++	chan->pressure_reset[129].value = control->reset_value;
++	chan->pressure_reset[129].until = control->reset_until;
++}
++
+ void DmSynth_sendControl(DmSynth* slf, uint32_t channel, uint8_t control, float value) {
+-	if (slf == NULL || channel >= slf->channels_len) {
++	if (slf == NULL || channel >= slf->channels_len || control >= 128) {
+ 		return;
+ 	}
+ 
+@@ -229,6 +304,10 @@ void DmSynth_sendControl(DmSynth* slf, uint32_t channel, uint8_t control, float
+ 		return;
+ 	}
+ 
++	chan->controls[control] = value;
++	tsf_channel_set_dls_control(chan->font->syn, chan->channel, control, value);
++	if (control == 91) return;
++
+ 	if (control == DmInt_MIDI_CC_VOLUME || control == DmInt_MIDI_CC_EXPRESSION) {
+ 		tsf_channel_set_volume(chan->font->syn, chan->channel, value);
+ 	} else if (control == DmInt_MIDI_CC_PAN) {
+@@ -248,6 +327,8 @@ void DmSynth_sendControlReset(DmSynth* slf, uint32_t channel, uint8_t control, f
+ 		return;
+ 	}
+ 
++	if (control == 91) return;
++
+ 	if (control == DmInt_MIDI_CC_VOLUME || control == DmInt_MIDI_CC_EXPRESSION) {
+ 		chan->reset_volume = reset;
+ 	} else if (control == DmInt_MIDI_CC_PAN) {
+@@ -347,8 +428,12 @@ void DmSynth_setVolume(DmSynth* slf, float vol) {
+ 	}
+ }
+ 
+-size_t DmSynth_render(DmSynth* slf, void* buf, size_t len, DmRenderOptions fmt) {
++size_t DmSynth_renderBuses(DmSynth* slf, void* buf, float* reverb, size_t len, DmRenderOptions fmt) {
+ 	int channels = (fmt & DmRender_STEREO) ? 2 : 1;
++	if (reverb != NULL) memset(reverb, 0, len * sizeof(float));
++	if (slf->fonts.length == 0) {
++		memset(buf, 0, len * ((fmt & DmRender_FLOAT) ? sizeof(float) : sizeof(int16_t)));
++	}
+ 	for (size_t i = 0; i < slf->fonts.length; ++i) {
+ 		DmSynthFont* fnt = &slf->fonts.data[i];
+ 
+@@ -359,7 +444,7 @@ size_t DmSynth_render(DmSynth* slf, void* buf, size_t len, DmRenderOptions fmt)
+ 		}
+ 
+ 		if (fmt & DmRender_FLOAT) {
+-			tsf_render_float(fnt->syn, buf, (int) len / channels, i != 0, 1);
++			tsf_render_float_buses(fnt->syn, buf, reverb, (int) len / channels, i != 0, 1);
+ 		} else {
+ 			tsf_render_short(fnt->syn, buf, (int) len / channels, i != 0, 1);
+ 		}
+@@ -367,3 +452,8 @@ size_t DmSynth_render(DmSynth* slf, void* buf, size_t len, DmRenderOptions fmt)
+ 
+ 	return fmt & DmRender_FLOAT ? len * 4 : len * 2;
+ }
++
++size_t DmSynth_render(DmSynth* slf, void* buf, size_t len, DmRenderOptions fmt) {
++
++	return DmSynth_renderBuses(slf, buf, NULL, len, fmt);
++}
+diff --git a/src/_Dls.h b/src/_Dls.h
+index ae01950..14d3e8f 100644
+--- a/src/_Dls.h
++++ b/src/_Dls.h
+@@ -39,7 +39,7 @@ typedef enum DmDlsArticulatorDestination {
+ 	DmDlsArticulatorDestination_LEFT_REAR = 0x14,
+ 	DmDlsArticulatorDestination_RIGHT_REAR = 0x15,
+ 	DmDlsArticulatorDestination_CHORUS = 0x80,
+-	DmDlsArticulatorDestination_REVERB = 0x01,
++	DmDlsArticulatorDestination_REVERB = 0x81,
+ 	DmDlsArticulatorDestination_LFO_FREQUENCY = 0x104,
+ 	DmDlsArticulatorDestination_LFO_START_DELAY = 0x105,
+ 	DmDlsArticulatorDestination_VIB_FREQUENCY = 0x114,
+@@ -124,6 +124,7 @@ typedef struct DmDlsRegion {
+ 	uint16_t velocity_low;
+ 	uint16_t velocity_high;
+ 	uint16_t key_group;
++	uint16_t layer;
+ 	bool nonexclusive;
+ 
+ 	DmInfo info;
+@@ -206,6 +207,8 @@ DMINT DmResult DmDls_parse(DmDls* slf, void* buf, size_t len);
+ DMINT void DmDlsInstrument_init(DmDlsInstrument* slf);
+ DMINT void DmDlsInstrument_free(DmDlsInstrument* slf);
+ 
++DMINT uint16_t DmDls_getSynthBank(uint32_t bank);
++
+ DMINT void DmDlsRegion_init(DmDlsRegion* slf);
+ DMINT void DmDlsRegion_free(DmDlsRegion* slf);
+ 
 diff --git a/src/_Internal.h b/src/_Internal.h
-index 902a55f..e7b7b78 100644
+index 902a55f..1d08794 100644
 --- a/src/_Internal.h
 +++ b/src/_Internal.h
-@@ -342,9 +342,12 @@ typedef enum DmMessageType {
+@@ -110,6 +110,7 @@ typedef enum DmInstrumentFlags {
+ 	/// \brief The General MIDI collection should be loaded in software
+ 	///        even if the hardware supports it natively.
+ 	DmInstrument_USE_DEFAULT_GM_SET = (1 << 12),
++	DmInstrument_VALID_PITCH_RANGE = (1 << 13),
+ } DmInstrumentOptions;
+ 
+ typedef struct DmInstrument {
+@@ -167,6 +168,7 @@ typedef struct DmInstrument {
+ 	///
+ 	/// \note Original name: `dwChannelPriority`
+ 	uint32_t channel_priority;
++	int16_t pitch_range;
+ 
+ 	DmReference reference;
+ 
+@@ -291,6 +293,7 @@ typedef struct DmPartReference {
+ 	DmUnfo info;
+ 
+ 	uint16_t logical_part_id;
++	uint32_t channel;
+ 	uint8_t variation_lock_id;
+ 	uint8_t subchord_level;
+ 	uint8_t priority;
+@@ -306,6 +309,9 @@ typedef struct DmPattern {
+ 	uint8_t groove_bottom;
+ 	uint8_t groove_top;
+ 	uint16_t embellishment;
++	uint8_t destination_groove_bottom;
++	uint8_t destination_groove_top;
++	uint32_t flags;
+ 	uint16_t length_measures;
+ 
+ 	uint32_t rhythm_len;
+@@ -338,13 +344,17 @@ typedef enum DmMessageType {
+ 	DmMessage_NOTE = 0,
+ 	DmMessage_CONTROL,
+ 	DmMessage_PITCH_BEND,
++	DmMessage_PRESSURE,
+ 
  	DmMessage_SEGMENT,
  	DmMessage_STYLE,
  	DmMessage_BAND,
@@ -890,7 +1408,7 @@ index 902a55f..e7b7b78 100644
  } DmMessageType;
  
  typedef struct DmMessage_Tempo {
-@@ -372,6 +375,7 @@ typedef struct DmMessage_Chord {
+@@ -372,6 +382,7 @@ typedef struct DmMessage_Chord {
  	uint16_t measure;
  	uint8_t beat;
  	bool silent;
@@ -898,7 +1416,28 @@ index 902a55f..e7b7b78 100644
  
  	uint32_t subchord_count;
  	struct DmSubChord {
-@@ -437,6 +441,27 @@ typedef struct DmMessage_PitchBend {
+@@ -424,8 +435,20 @@ typedef struct DmMessage_Control {
+ 
+ 	bool reset;
+ 	float reset_value;
++	uint32_t reset_until;
+ } DmMessage_Control;
+ 
++typedef struct DmMessage_Pressure {
++	DmMessageType type;
++	uint32_t time;
++	uint32_t channel;
++	int key;
++	float value;
++	bool reset;
++	float reset_value;
++	uint32_t reset_until;
++} DmMessage_Pressure;
++
+ typedef struct DmMessage_PitchBend {
+ 	DmMessageType type;
+ 	uint32_t time;
+@@ -437,6 +460,27 @@ typedef struct DmMessage_PitchBend {
  	int reset_value;
  } DmMessage_PitchBend;
  
@@ -926,7 +1465,7 @@ index 902a55f..e7b7b78 100644
  typedef union DmMessage {
  	struct {
  		DmMessageType type;
-@@ -444,10 +469,13 @@ typedef union DmMessage {
+@@ -444,13 +488,17 @@ typedef union DmMessage {
  	};
  
  	DmMessage_Tempo tempo;
@@ -940,7 +1479,45 @@ index 902a55f..e7b7b78 100644
  	DmMessage_SegmentChange segment;
  	DmMessage_Note note;
  	DmMessage_Control control;
-@@ -545,6 +573,10 @@ struct DmPerformance {
++	DmMessage_Pressure pressure;
+ 	DmMessage_PitchBend pitch_bend;
+ } DmMessage;
+ 
+@@ -469,6 +517,9 @@ typedef struct DmSynthChannel {
+ 	float reset_volume;
+ 	float reset_pan;
+ 	int reset_pitch;
++	float pressure[129];
++	float controls[128];
++	struct DmPressureReset { bool active; float value; uint32_t until; } pressure_reset[130];
+ } DmSynthChannel;
+ 
+ DmArray_DEFINE(DmSynthFontArray, DmSynthFont);
+@@ -512,6 +563,10 @@ struct DmSegment {
+ 	DmMessageList messages;
+ 
+ 	bool downloaded;
++	bool has_reverb;
++	bool shared_reverb;
++	bool unsupported_audio_path;
++	DmWavesReverb reverb;
+ };
+ 
+ typedef enum DmQueueConflictResolution {
+@@ -536,6 +591,12 @@ typedef struct DmMessageQueue {
+ 	}* blocks;
+ } DmMessageQueue;
+ 
++typedef struct DmPatternTrackState {
++	DmStyle* style;
++	uint32_t iteration;
++	struct DmPatternTrackState* next;
++} DmPatternTrackState;
++
+ struct DmPerformance {
+ 	_Atomic size_t reference_count;
+ 	mtx_t lock;
+@@ -545,13 +606,19 @@ struct DmPerformance {
  
  	DmSegment* segment;
  	uint32_t segment_start;
@@ -951,7 +1528,8 @@ index 902a55f..e7b7b78 100644
  	DmStyle* style;
  	DmBand* band;
  	DmSynth synth;
-@@ -552,6 +584,7 @@ struct DmPerformance {
++	DmPatternTrackState* pattern_states;
+ 
  	uint32_t sample_rate;
  	uint32_t variation;
  	uint32_t time;
@@ -959,7 +1537,7 @@ index 902a55f..e7b7b78 100644
  	uint8_t groove;
  	uint8_t groove_range;
  	double tempo;
-@@ -648,6 +681,7 @@ DMINT DmResult DmStyle_create(DmStyle** slf);
+@@ -648,6 +715,7 @@ DMINT DmResult DmStyle_create(DmStyle** slf);
  DMINT DmStyle* DmStyle_retain(DmStyle* slf);
  DMINT void DmStyle_release(DmStyle* slf);
  DMINT DmResult DmStyle_parse(DmStyle* slf, void* buf, size_t len);
@@ -967,8 +1545,19 @@ index 902a55f..e7b7b78 100644
  DMINT DmResult DmStyle_download(DmStyle* slf, DmLoader* loader);
  DMINT DmPart* DmStyle_findPart(DmStyle* slf, DmPartReference* pref);
  DMINT DmPattern* DmStyle_getRandomPattern(DmStyle* slf, uint32_t groove, DmCommandType cmd);
+@@ -669,6 +737,10 @@ DMINT void DmSynth_reset(DmSynth* slf);
+ DMINT void DmSynth_setVolume(DmSynth* slf, float vol);
+ DMINT DmResult DmSynth_createTsfForDls(DmDls* dls, tsf** out);
+ DMINT void DmSynth_sendBandUpdate(DmSynth* slf, DmBand* band);
++DMINT void DmSynth_sendPressure(DmSynth* slf, const DmMessage_Pressure* pressure);
++DMINT void DmSynth_resetPressure(DmSynth* slf, uint32_t time);
++DMINT void DmSynth_setReverbReset(DmSynth* slf, const DmMessage_Control* control);
++DMINT size_t DmSynth_renderBuses(DmSynth* slf, void* buf, float* reverb, size_t len, DmRenderOptions fmt);
+ DMINT void DmSynth_sendControl(DmSynth* slf, uint32_t channel, uint8_t control, float value);
+ DMINT void DmSynth_sendControlReset(DmSynth* slf, uint32_t channel, uint8_t control, float reset);
+ DMINT void DmSynth_sendPitchBend(DmSynth* slf, uint32_t channel, int bend);
 diff --git a/src/io/Band.c b/src/io/Band.c
-index 5c120f5..6731f5c 100644
+index 5c120f5..5c095fa 100644
 --- a/src/io/Band.c
 +++ b/src/io/Band.c
 @@ -8,6 +8,7 @@ enum {
@@ -979,7 +1568,24 @@ index 5c120f5..6731f5c 100644
  	DmRiff cnk;
  	while (DmRiff_readChunk(rif, &cnk)) {
  		if (DmRiff_is(&cnk, DM_FOURCC_BINS, 0)) {
-@@ -27,11 +28,18 @@ static void DmBand_parseInstrument(DmInstrument* slf, DmRiff* rif) {
+@@ -23,15 +24,35 @@ static void DmBand_parseInstrument(DmInstrument* slf, DmRiff* rif) {
+ 			DmRiff_readByte(&cnk, &slf->volume);
+ 			DmRiff_readShort(&cnk, &slf->transpose);
+ 			DmRiff_readDword(&cnk, &slf->channel_priority);
++			if (cnk.len >= 42) {
++				DmRiff_readShort(&cnk, &slf->pitch_range);
++				if (slf->pitch_range < 0 || slf->pitch_range > 127) {
++					Dm_report(DmLogLevel_WARN, "Invalid instrument pitch-bend range: %d", slf->pitch_range);
++					slf->options &= ~DmInstrument_VALID_PITCH_RANGE;
++				}
++				if (cnk.len >= 44) {
++					uint16_t padding;
++					DmRiff_readWord(&cnk, &padding);
++				}
++			} else {
++				slf->options &= ~DmInstrument_VALID_PITCH_RANGE;
++			}
+ 
  			slf->pan = min_u8(slf->pan, DmBand_MAX_PAN);
  			slf->volume = min_u8(slf->volume, DmBand_MAX_VOLUME);
  		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_DMRF)) {
@@ -998,11 +1604,130 @@ index 5c120f5..6731f5c 100644
  }
  
  static DmResult DmBand_parseInstrumentList(DmBand* slf, DmRiff* rif) {
+diff --git a/src/io/Common.c b/src/io/Common.c
+index 13ec3f3..38709e4 100644
+--- a/src/io/Common.c
++++ b/src/io/Common.c
+@@ -54,6 +54,9 @@ void DmInfo_parse(DmInfo* slf, DmRiff* rif) {
+ 			slf->isbj = DmRiff_readString(&cnk);
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_ISFT, 0)) {
+ 			slf->isft = DmRiff_readString(&cnk);
++		} else if (DmRiff_is(&cnk, DM_FOURCC('i','s','n','g'), 0)) {
++			// Optional originating sound-engine name, not synthesis parameters.
++			(void) DmRiff_readString(&cnk);
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_DATE, 0)) {
+ 			slf->date = DmRiff_readString(&cnk);
+ 		} else {
+diff --git a/src/io/Dls.c b/src/io/Dls.c
+index e82b54b..35cf565 100644
+--- a/src/io/Dls.c
++++ b/src/io/Dls.c
+@@ -151,6 +151,9 @@ static DmResult DmDls_parseRegion(DmDlsRegion* slf, DmRiff* rif) {
+ 			slf->nonexclusive = options & 1;
+ 
+ 			DmRiff_readWord(&cnk, &slf->key_group);
++			if (cnk.len >= 14) {
++				DmRiff_readWord(&cnk, &slf->layer);
++			}
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_WSMP, 0)) {
+ 			DmDls_parseWaveSample(&slf->sample, &cnk);
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_INFO)) {
 diff --git a/src/io/Segment.c b/src/io/Segment.c
-index 9704138..1a2e81d 100644
+index 9704138..504c413 100644
 --- a/src/io/Segment.c
 +++ b/src/io/Segment.c
-@@ -154,6 +154,7 @@ static DmResult DmSegment_parseChordTrack(DmMessageList* slf, DmRiff* rif) {
+@@ -2,6 +2,90 @@
+ // SPDX-License-Identifier: MIT-Modern-Variant
+ #include "_Internal.h"
+ 
++// SDK audio-path forms: retain the configured Waves effect, not a new preset.
++static DmResult DmSegment_parseAudioEffect(DmSegment* slf, DmRiff* rif) {
++	static const uint8_t waves_guid[16] = {0x68, 0x02, 0xfc, 0x87, 0x55, 0x9a, 0x60, 0x43, 0x95, 0xaa, 0x00, 0x4a, 0x1d, 0x9d, 0xe2, 0x6c};
++	DmRiff scan = *rif, cnk;
++	bool waves = false;
++	while (DmRiff_readChunk(&scan, &cnk)) {
++		if (DmRiff_is(&cnk, DM_FOURCC('f','x','h','r'), 0)) {
++			if (cnk.len < 56) return DmResult_FILE_CORRUPT;
++			waves = memcmp(cnk.mem + 4, waves_guid, sizeof waves_guid) == 0;
++		}
++	}
++	if (!waves || slf->has_reverb) {
++		slf->unsupported_audio_path = true;
++		Dm_report(DmLogLevel_WARN, "Unsupported audio-path effect or multiple effect chain");
++	}
++	while (DmRiff_readChunk(rif, &cnk)) {
++		if (DmRiff_is(&cnk, DM_FOURCC('f','x','h','r'), 0)) {
++			uint32_t fields[14];
++			DmRiff_read(&cnk, fields, sizeof fields);
++		} else if (DmRiff_is(&cnk, DM_FOURCC_DATA, 0) && waves) {
++			if (cnk.len != sizeof slf->reverb) return DmResult_FILE_CORRUPT;
++			DmRiff_read(&cnk, &slf->reverb, sizeof slf->reverb);
++			slf->has_reverb = true;
++		}
++		DmRiff_reportDone(&cnk);
++	}
++
++	return DmResult_SUCCESS;
++}
++
++static DmResult DmSegment_parseAudioPath(DmSegment* slf, DmRiff* rif, unsigned depth) {
++	if (depth > 12) return DmResult_FILE_CORRUPT;
++	DmRiff cnk;
++	while (DmRiff_readChunk(rif, &cnk)) {
++		DmResult rv = DmResult_SUCCESS;
++		if (DmRiff_is(&cnk, DM_FOURCC_RIFF, DM_FOURCC('D','S','F','X'))) {
++			rv = DmSegment_parseAudioEffect(slf, &cnk);
++		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_UNFO)) {
++			DmUnfo info = {0};
++			DmUnfo_parse(&info, &cnk);
++		} else if (DmRiff_is(&cnk, DM_FOURCC_GUID, 0) || DmRiff_is(&cnk, DM_FOURCC_VERS, 0)) {
++			uint8_t metadata[16];
++			size_t size = cnk.id == DM_FOURCC_GUID ? 16 : 8;
++			if (cnk.len < size) return DmResult_FILE_CORRUPT;
++			DmRiff_read(&cnk, metadata, size);
++		} else if (DmRiff_is(&cnk, DM_FOURCC('p','c','h','h'), 0)) {
++			static const uint8_t stereo_guid[16] = {0x45,0xc5,0x6c,0x18,0x29,0xdb,0xd3,0x11,0x9b,0xd1,0,0x80,0xc7,0x15,0x0a,0x74};
++			static const uint8_t reverb_guid[16] = {0x41,0xc5,0x6c,0x18,0x29,0xdb,0xd3,0x11,0x9b,0xd1,0,0x80,0xc7,0x15,0x0a,0x74};
++			uint32_t fields[4];
++			if (cnk.len < sizeof fields) return DmResult_FILE_CORRUPT;
++			DmRiff_read(&cnk, fields, sizeof fields);
++			if (fields[2] > (cnk.len - cnk.pos) / 16) return DmResult_FILE_CORRUPT;
++			bool stereo = false, reverb = false;
++			for (uint32_t i = 0; i < fields[2]; ++i) {
++				DmGuid buffer;
++				DmGuid_parse(&buffer, &cnk);
++				stereo = stereo || memcmp(&buffer, stereo_guid, sizeof buffer) == 0;
++				reverb = reverb || memcmp(&buffer, reverb_guid, sizeof buffer) == 0;
++			}
++			bool shared = fields[0] == 0 && fields[1] <= 128 && fields[2] == 2 && fields[3] == 0 && stereo && reverb;
++			slf->shared_reverb = slf->shared_reverb || shared;
++			if (!shared && (fields[0] != 0 || fields[1] > 16 || fields[2] != 1 || fields[3] != 0)) {
++				slf->unsupported_audio_path = true;
++				Dm_report(DmLogLevel_WARN, "Unsupported audio-path buffer routing: base=%u channels=%u buffers=%u flags=0x%08X", fields[0], fields[1], fields[2], fields[3]);
++			}
++		} else if (DmRiff_is(&cnk, DM_FOURCC('p','c','f','h'), 0) || DmRiff_is(&cnk, DM_FOURCC('p','p','r','h'), 0) || DmRiff_is(&cnk, DM_FOURCC('d','d','a','h'), 0) || DmRiff_is(&cnk, DM_FOURCC('d','s','b','d'), 0) || DmRiff_is(&cnk, DM_FOURCC('b','s','i','d'), 0)) {
++			// Port configuration and single stereo-buffer routing in the shipped paths.
++			uint32_t fields[9] = {0};
++			size_t bytes = cnk.len < sizeof fields ? cnk.len : sizeof fields;
++			DmRiff_read(&cnk, fields, bytes);
++			if ((cnk.id == DM_FOURCC('p','c','f','h') && (cnk.len != 28 || fields[4] != 0 || fields[5] > 128)) || (cnk.id == DM_FOURCC('d','s','b','d') && (cnk.len != 20 || fields[1] != 2)) || (cnk.id == DM_FOURCC('b','s','i','d') && (cnk.len != 8 || fields[0] != 0 || fields[1] != 1))) {
++				slf->unsupported_audio_path = true;
++				Dm_report(DmLogLevel_WARN, "Unsupported audio-path routing in %.4s", &cnk.id);
++			}
++		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC('p','c','s','l')) || DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC('p','c','f','l')) || DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC('p','c','h','l')) || DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC('d','b','f','l')) || DmRiff_is(&cnk, DM_FOURCC_RIFF, DM_FOURCC('D','S','B','C')) || DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC('f','x','l','s'))) {
++			rv = DmSegment_parseAudioPath(slf, &cnk, depth + 1);
++		}
++		if (rv != DmResult_SUCCESS) return rv;
++		DmRiff_reportDone(&cnk);
++	}
++
++	return DmResult_SUCCESS;
++}
++
+ static DmResult DmSegment_parseTempoTrack(DmMessageList* slf, DmRiff* rif) {
+ 	uint32_t item_size = 0;
+ 	DmRiff_readDword(rif, &item_size);
+@@ -154,6 +238,7 @@ static DmResult DmSegment_parseChordTrack(DmMessageList* slf, DmRiff* rif) {
  			DmRiff_readDword(&cnk, &crdh);
  		} else if (DmRiff_is(&cnk, DM_FOURCC_CRDB, 0)) {
  			DmSegment_parseChordItem(&msg.chord, &cnk);
@@ -1010,7 +1735,19 @@ index 9704138..1a2e81d 100644
  
  			DmResult rv = DmMessageList_add(slf, msg);
  			if (rv != DmResult_SUCCESS) {
-@@ -267,6 +268,112 @@ static DmResult DmSegment_parseStyleTrack(DmMessageList* slf, DmRiff* rif) {
+@@ -175,6 +260,11 @@ static DmResult DmSegment_parseBandItem(DmMessage_Band* slf, DmRiff* rif) {
+ 	while (DmRiff_readChunk(rif, &cnk)) {
+ 		if (DmRiff_is(&cnk, DM_FOURCC_BDIH, 0)) {
+ 			DmRiff_readDword(&cnk, &slf->time);
++		} else if (DmRiff_is(&cnk, DM_FOURCC('b','d','2','h'), 0)) {
++			uint32_t logical;
++			if (cnk.len < 8) return DmResult_FILE_CORRUPT;
++			DmRiff_readDword(&cnk, &logical);
++			DmRiff_readDword(&cnk, &slf->time);
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_RIFF, DM_FOURCC_DMBD)) {
+ 			DmResult rv = DmBand_create(&slf->band);
+ 			if (rv != DmResult_SUCCESS) {
+@@ -267,6 +357,118 @@ static DmResult DmSegment_parseStyleTrack(DmMessageList* slf, DmRiff* rif) {
  	return DmResult_SUCCESS;
  }
  
@@ -1057,6 +1794,12 @@ index 9704138..1a2e81d 100644
 +						msg.time += duration;
 +						rv = DmMessageList_add(out, msg);
 +					}
++				} else if ((status & 0xf0) == 0xd0 || (status & 0xf0) == 0xa0) {
++					msg.type = DmMessage_PRESSURE;
++					msg.pressure.channel = channel;
++					msg.pressure.key = (status & 0xf0) == 0xd0 ? -1 : first;
++					msg.pressure.value = ((status & 0xf0) == 0xd0 ? first : second) / 127.0f;
++					rv = DmMessageList_add(out, msg);
 +				} else if ((status & 0xf0) == 0xb0) {
 +					msg.type = DmMessage_CONTROL;
 +					msg.control.channel = channel;
@@ -1123,10 +1866,36 @@ index 9704138..1a2e81d 100644
  static DmResult DmSegment_parseTrack(DmMessageList* slf, DmRiff* rif) {
  	DmGuid class_id;
  	uint32_t position;
-@@ -283,14 +390,30 @@ static DmResult DmSegment_parseTrack(DmMessageList* slf, DmRiff* rif) {
+@@ -274,7 +476,14 @@ static DmResult DmSegment_parseTrack(DmMessageList* slf, DmRiff* rif) {
+ 	uint32_t chunk_id;
+ 	uint32_t chunk_type;
+ 
+-	DmRiff cnk;
++	DmRiff extras = *rif, cnk;
++	uint32_t flags = 0x38;
++	while (DmRiff_readChunk(&extras, &cnk)) {
++		if (DmRiff_is(&cnk, DM_FOURCC('t','r','k','x'), 0)) {
++			if (cnk.len < 8) return DmResult_FILE_CORRUPT;
++			DmRiff_readDword(&cnk, &flags);
++		}
++	}
+ 	while (DmRiff_readChunk(rif, &cnk)) {
+ 		DmResult rv = DmResult_SUCCESS;
+ 		if (DmRiff_is(&cnk, DM_FOURCC_TRKH, 0)) {
+@@ -283,14 +492,40 @@ static DmResult DmSegment_parseTrack(DmMessageList* slf, DmRiff* rif) {
  			DmRiff_readDword(&cnk, &group);
  			DmRiff_readDword(&cnk, &chunk_id);
  			DmRiff_readDword(&cnk, &chunk_type);
++		} else if (DmRiff_is(&cnk, DM_FOURCC('t','r','k','x'), 0)) {
++			uint32_t priority;
++			DmRiff_readDword(&cnk, &flags);
++			DmRiff_readDword(&cnk, &priority);
++			if ((flags & ~0x38u) != 0 || priority != 0) {
++				Dm_report(DmLogLevel_WARN, "Unsupported track configuration: flags=0x%08X priority=%u", flags, priority);
++			}
++		} else if ((flags & 0x18) == 0) {
++			// A disabled track contributes no playback or control parameters.
++			cnk.pos = cnk.len;
 +		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC('T','I','M','S'))) {
 +			rv = DmSegment_parseTimeSignatureTrack(slf, &cnk);
  		} else if (DmRiff_is(&cnk, DM_FOURCC_TETR, 0)) {
@@ -1154,7 +1923,31 @@ index 9704138..1a2e81d 100644
  		} else if (DmRiff_is(&cnk, DM_FOURCC_RIFF, DM_FOURCC_DMBT)) {
  			rv = DmSegment_parseBandTrack(slf, &cnk);
  		}
-@@ -346,7 +469,8 @@ DmResult DmSegment_parse(DmSegment* slf, void* buf, size_t len) {
+@@ -339,6 +574,23 @@ DmResult DmSegment_parse(DmSegment* slf, void* buf, size_t len) {
+ 			DmRiff_readDword(&cnk, &slf->loop_start);
+ 			DmRiff_readDword(&cnk, &slf->loop_end);
+ 			DmRiff_readDword(&cnk, &slf->resolution);
++			if (cnk.len >= 40) {
++				uint64_t reference_length;
++				uint32_t flags, reserved;
++				DmRiff_read(&cnk, &reference_length, sizeof reference_length);
++				DmRiff_readDword(&cnk, &flags);
++				DmRiff_readDword(&cnk, &reserved);
++				if (flags != 0) {
++					Dm_report(DmLogLevel_WARN, "Unsupported segment clock flags: 0x%08X", flags);
++				}
++				while (cnk.pos + sizeof(uint64_t) <= cnk.len && cnk.pos < 64) {
++					uint64_t clock_position;
++					DmRiff_read(&cnk, &clock_position, sizeof clock_position);
++				}
++			}
++		} else if (DmRiff_is(&cnk, DM_FOURCC_RIFF, DM_FOURCC('D','M','A','P'))) {
++			DmResult rv = DmSegment_parseAudioPath(slf, &cnk, 0);
++			if (rv != DmResult_SUCCESS) return rv;
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_GUID, 0)) {
+ 			DmGuid_parse(&slf->guid, &cnk);
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_VERS, 0)) {
+@@ -346,7 +598,8 @@ DmResult DmSegment_parse(DmSegment* slf, void* buf, size_t len) {
  		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_UNFO)) {
  			DmUnfo_parse(&slf->info, &cnk);
  		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_TRKL)) {
@@ -1165,10 +1958,88 @@ index 9704138..1a2e81d 100644
  
  		DmRiff_reportDone(&cnk);
 diff --git a/src/io/Style.c b/src/io/Style.c
-index a607898..e48bffb 100644
+index a607898..8fbb783 100644
 --- a/src/io/Style.c
 +++ b/src/io/Style.c
-@@ -275,3 +275,46 @@ DmResult DmStyle_parse(DmStyle* slf, void* buf, size_t len) {
+@@ -15,6 +15,12 @@ static void DmStyle_parsePartReference(DmPartReference* slf, DmRiff* rif) {
+ 			uint8_t variation = DmVariation_SEQUENTIAL;
+ 			DmRiff_readByte(&cnk, &variation);
+ 			slf->random_variation = variation;
++			slf->channel = slf->logical_part_id;
++			if (cnk.len >= 28) {
++				uint16_t padding;
++				DmRiff_readWord(&cnk, &padding);
++				DmRiff_readDword(&cnk, &slf->channel);
++			}
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_UNFO)) {
+ 			DmUnfo_parse(&slf->info, &cnk);
+ 		}
+@@ -23,7 +29,7 @@ static void DmStyle_parsePartReference(DmPartReference* slf, DmRiff* rif) {
+ 	}
+ }
+ 
+-static DmResult DmStyle_parsePattern(DmPattern* slf, DmRiff* rif) {
++static DmResult DmStyle_parsePattern(DmPattern* slf, DmRiff* rif, bool nested_parts_parsed) {
+ 	DmRiff cnk;
+ 	while (DmRiff_readChunk(rif, &cnk)) {
+ 		if (DmRiff_is(&cnk, DM_FOURCC_PTNH, 0)) {
+@@ -32,6 +38,18 @@ static DmResult DmStyle_parsePattern(DmPattern* slf, DmRiff* rif) {
+ 			DmRiff_readByte(&cnk, &slf->groove_top);
+ 			DmRiff_readWord(&cnk, &slf->embellishment);
+ 			DmRiff_readWord(&cnk, &slf->length_measures);
++			slf->destination_groove_bottom = 1;
++			slf->destination_groove_top = 100;
++			if (cnk.len >= 12) {
++				DmRiff_readByte(&cnk, &slf->destination_groove_bottom);
++				DmRiff_readByte(&cnk, &slf->destination_groove_top);
++			}
++			if (cnk.len >= 16) {
++				DmRiff_readDword(&cnk, &slf->flags);
++				if (slf->flags & ~1u) {
++					Dm_report(DmLogLevel_WARN, "Unsupported pattern flags: 0x%08X", slf->flags);
++				}
++			}
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_UNFO)) {
+ 			DmUnfo_parse(&slf->info, &cnk);
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_RHTM, 0)) {
+@@ -44,6 +62,9 @@ static DmResult DmStyle_parsePattern(DmPattern* slf, DmRiff* rif) {
+ 			for (size_t i = 0; i < slf->rhythm_len; ++i) {
+ 				DmRiff_readDword(&cnk, &slf->rhythm[i]);
+ 			}
++		} else if (nested_parts_parsed && (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_PART) || DmRiff_is(&cnk, DM_FOURCC_RIFF, DM_FOURCC_DMBD))) {
++			// DMPT parts and embedded bands were consumed by the separate first pass.
++			cnk.pos = cnk.len;
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_PREF)) {
+ 			DmPartReference pref;
+ 			DmPartReference_init(&pref);
+@@ -181,7 +202,16 @@ static DmResult DmStyle_parsePart(DmPart* slf, DmRiff* rif) {
+ 
+ 			DmRiff_readByte(&cnk, &slf->invert_upper);
+ 			DmRiff_readByte(&cnk, &slf->invert_lower);
+-			DmRiff_read(&cnk, &play_mode_flags, 1); // padding
++			DmRiff_read(&cnk, &play_mode_flags, 1); // legacy padding
++			if (cnk.len >= 160) {
++				uint16_t padding;
++				uint32_t flags;
++				DmRiff_readWord(&cnk, &padding);
++				DmRiff_readDword(&cnk, &flags);
++				if (flags != 0) {
++					Dm_report(DmLogLevel_WARN, "Unsupported style part flags: 0x%08X", flags);
++				}
++			}
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_LIST, DM_FOURCC_UNFO)) {
+ 			DmUnfo_parse(&slf->info, &cnk);
+ 		} else if (DmRiff_is(&cnk, DM_FOURCC_NOTE, 0)) {
+@@ -258,7 +288,7 @@ DmResult DmStyle_parse(DmStyle* slf, void* buf, size_t len) {
+ 			DmPattern pttn;
+ 			DmPattern_init(&pttn);
+ 
+-			DmResult rv = DmStyle_parsePattern(&pttn, &cnk);
++			DmResult rv = DmStyle_parsePattern(&pttn, &cnk, false);
+ 			if (rv != DmResult_SUCCESS) {
+ 				DmPattern_free(&pttn);
+ 				return rv;
+@@ -275,3 +305,53 @@ DmResult DmStyle_parse(DmStyle* slf, void* buf, size_t len) {
  
  	return DmResult_SUCCESS;
  }
@@ -1207,19 +2078,59 @@ index a607898..e48bffb 100644
 +			}
 +			DmPattern pattern;
 +			DmPattern_init(&pattern);
-+			DmResult rv = DmStyle_parsePattern(&pattern, &cnk);
++			DmResult rv = DmStyle_parsePattern(&pattern, &cnk, true);
 +			if (rv == DmResult_SUCCESS && (pattern.length_measures == 0 || pattern.time_signature.beat == 0 || pattern.time_signature.beats_per_measure == 0 || pattern.time_signature.grids_per_beat == 0)) rv = DmResult_FILE_CORRUPT;
 +			if (rv == DmResult_SUCCESS) rv = DmPatternList_add(&slf->patterns, pattern);
 +			if (rv != DmResult_SUCCESS) { DmPattern_free(&pattern); return rv; }
 +		}
++		DmRiff_reportDone(&cnk);
 +	}
-+	return slf->patterns.length == 1 ? DmResult_SUCCESS : DmResult_FILE_CORRUPT;
++	if (slf->patterns.length == 1) {
++		// The nested data was parsed from retained backing storage.
++		source->pos = source->len;
++		return DmResult_SUCCESS;
++	}
++
++	return DmResult_FILE_CORRUPT;
 +}
 diff --git a/src/util/Tsf.c b/src/util/Tsf.c
-index 26c0029..9eeafb3 100644
+index 26c0029..156d3be 100644
 --- a/src/util/Tsf.c
 +++ b/src/util/Tsf.c
-@@ -347,7 +347,9 @@ Dm_createHydraSamplesForDls(DmDls* dls, float** pcm, int32_t* pcm_len, struct ts
+@@ -3,6 +3,7 @@
+ #include "_Internal.h"
+ 
+ #include <tsf.h>
++#include <math.h>
+ 
+ DmArray_DEFINE(SFModulatorList, struct tsf_hydra_imod);
+ DmArray_IMPLEMENT(SFModulatorList, struct tsf_hydra_imod, NULL);
+@@ -59,10 +60,16 @@ enum {
+ 	kLinear = 0,
+ };
+ 
++static bool DmDls_usesPressure(const struct DmDlsArticulatorConnection* connection) {
++
++	return connection->source == DmDlsArticulatorSource_CHANNEL_PRESSURE || connection->source == DmDlsArticulatorSource_POLY_PRESSURE || connection->control == DmDlsArticulatorSource_CHANNEL_PRESSURE || connection->control == DmDlsArticulatorSource_POLY_PRESSURE;
++}
++
+ static void DmSynth_insertGenerators(SFGeneratorList* gens, DmDlsArticulator* art) {
+ 	for (size_t k = 0; k < art->connection_count; ++k) {
+ 		struct DmDlsArticulatorConnection* con = &art->connections[k];
+ 		struct tsf_hydra_igen gen;
++		if (DmDls_usesPressure(con) || con->destination == DmDlsArticulatorDestination_REVERB) continue;
+ 
+ 		// Ignore scaled controlled source articulators because they can't become generators anyway
+ 		if (con->control != DmDlsArticulatorSource_NONE) {
+@@ -220,6 +227,7 @@ static void DmSynth_insertModulators(SFModulatorList* mods, DmDlsArticulator* ar
+ 	for (size_t k = 0; k < art->connection_count; ++k) {
+ 		struct DmDlsArticulatorConnection* con = &art->connections[k];
+ 		struct tsf_hydra_imod mod;
++		if (DmDls_usesPressure(con) || con->destination == DmDlsArticulatorDestination_REVERB) continue;
+ 
+ 		// Ignore scaled controlled source articulators because SF2 support none of those allowed in DLS
+ 		if (con->control != DmDlsArticulatorSource_NONE) {
+@@ -347,7 +355,9 @@ Dm_createHydraSamplesForDls(DmDls* dls, float** pcm, int32_t* pcm_len, struct ts
  	for (uint32_t i = 0; i < dls->wave_table_size; ++i) {
  		DmDlsWave* wav = &dls->wave_table[i];
  
@@ -1230,17 +2141,23 @@ index 26c0029..9eeafb3 100644
  
  		sample_headers[i].start = (uint32_t) sample_offset;
  		sample_headers[i].startLoop = (uint32_t) sample_offset;
-@@ -448,7 +450,8 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
+@@ -446,11 +456,11 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
+ 	uint32_t ibag_ndx = 0;
+ 	for (size_t i = 0; i < dls->instrument_count; ++i) {
  		DmDlsInstrument* ins = &dls->instruments[i];
- 		uint32_t bank = ins->bank;
+-		uint32_t bank = ins->bank;
  
 -		strncpy(hydra->phdrs[i].presetName, ins->info.inam, 19);
+-		// NOTE: Drum kits always go into MIDI Bank 128
+-		hydra->phdrs[i].bank = bank & DmDls_DRUM_KIT ? 128 : bank;
 +		strncpy(hydra->phdrs[i].presetName, ins->info.inam != NULL ? ins->info.inam : "", sizeof hydra->phdrs[i].presetName - 1);
 +		hydra->phdrs[i].presetName[sizeof hydra->phdrs[i].presetName - 1] = '\0';
- 		// NOTE: Drum kits always go into MIDI Bank 128
- 		hydra->phdrs[i].bank = bank & DmDls_DRUM_KIT ? 128 : bank;
++		// The DLS bridge keeps all bank bits and uses a disjoint percussion range.
++		hydra->phdrs[i].bank = DmDls_getSynthBank(ins->bank);
  		hydra->phdrs[i].preset = ins->patch;
-@@ -464,7 +467,8 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
+ 		hydra->phdrs[i].genre = 0;
+ 		hydra->phdrs[i].morphology = 0;
+@@ -464,7 +474,8 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
  		hydra->pgens[pgen_ndx].genAmount.wordAmount = i;
  		pgen_ndx++;
  
@@ -1250,7 +2167,19 @@ index 26c0029..9eeafb3 100644
  		hydra->insts[i].instBagNdx = ibag_ndx;
  
  		for (size_t r = 0; r < ins->region_count; ++r) {
-@@ -505,7 +509,7 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
+@@ -491,6 +502,11 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
+ 			}
+ 			SFGeneratorList_add(&igen, gen);
+ 
++			// Retain the DLS same-note retrigger rule separately from key groups.
++			gen.genOper = TSF_DLS_SELF_EXCLUSIVE;
++			gen.genAmount.wordAmount = !reg->nonexclusive;
++			SFGeneratorList_add(&igen, gen);
++
+ 			// Exclusive Class Generator
+ 			if (reg->key_group != 0) {
+ 				gen.genOper = kExclusiveClass;
+@@ -505,7 +521,7 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
  
  			// Fine Tune Generator
  			gen.genOper = kFineTune;
@@ -1259,3 +2188,465 @@ index 26c0029..9eeafb3 100644
  			SFGeneratorList_add(&igen, gen);
  
  			// Initial Attenuation Generator
+@@ -619,6 +635,125 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
+ 	return DmResult_SUCCESS;
+ }
+ 
++// Evaluate only pressure-dependent routes here; static generators remain in SF2.
++// Reverb is a separate synth output bus and has the DLS CC91 default route.
++static float DmDls_clamp(float value, float low, float high) {
++
++	return value < low ? low : value > high ? high : value;
++}
++
++static float DmDls_transform(float value, DmDlsArticulatorTransform transform) {
++	if (transform == DmDlsArticulatorTransform_LINEAR) return value;
++	if (transform & 0x20) value = 1 - value;
++	if (transform & 0x10) value = 2 * value - 1;
++	float sign = value < 0 ? -1.0f : 1.0f;
++	float magnitude = DmDls_clamp(fabsf(value), 0, 1);
++	switch (transform & 0xf) {
++	case 1:
++		magnitude = magnitude <= 0 ? 0 : DmDls_clamp(1.0f + 40.0f / 96.0f * log10f(magnitude), 0, 1);
++		break;
++	case 2:
++		magnitude = magnitude >= 1 ? 1 : DmDls_clamp(-40.0f / 96.0f * log10f(1 - magnitude), 0, 1);
++		break;
++	case 3:
++		magnitude = magnitude >= 0.5f ? 1.0f : 0.0f;
++		break;
++	}
++
++	return sign * magnitude;
++}
++
++static float DmDls_source(DmDlsArticulatorSource source, const struct tsf_dls_input* state) {
++	if (source >= 0x80 && source <= 0xff) return state->controls != NULL ? state->controls[source - 0x80] : 0;
++	switch (source) {
++	case DmDlsArticulatorSource_NONE: return 1;
++	case DmDlsArticulatorSource_LFO: return state->mod_lfo;
++	case DmDlsArticulatorSource_VIBRATO: return state->vib_lfo;
++	case DmDlsArticulatorSource_KEY_ON_VELOCITY: return state->velocity;
++	case DmDlsArticulatorSource_KEY_NUMBER: return state->key / 127.0f;
++	case DmDlsArticulatorSource_EG1: return state->amp_env;
++	case DmDlsArticulatorSource_EG2: return state->mod_env;
++	case DmDlsArticulatorSource_PITCH_WEEL: return state->pitch_wheel;
++	case DmDlsArticulatorSource_POLY_PRESSURE: return state->poly_pressure;
++	case DmDlsArticulatorSource_CHANNEL_PRESSURE: return state->channel_pressure;
++	case DmDlsArticulatorSource_RPN0: return state->pitch_range;
++	default: return 0;
++	}
++}
++
++static bool DmDls_hasConnection(const DmDlsArticulator* arts, uint32_t count, const struct DmDlsArticulatorConnection* match) {
++	for (uint32_t i = 0; i < count; ++i) {
++		for (uint32_t j = 0; j < arts[i].connection_count; ++j) {
++			const struct DmDlsArticulatorConnection* c = &arts[i].connections[j];
++			if (c->source == match->source && c->control == match->control && c->destination == match->destination) return true;
++		}
++	}
++
++	return false;
++}
++
++static void DmDls_modulateArticulators(const DmDlsArticulator* arts, uint32_t count, const DmDlsRegion* region, bool inherited, const struct tsf_dls_input* state, struct tsf_dls_modulation* out, bool* explicit_send) {
++	for (uint32_t i = 0; i < count; ++i) {
++		for (uint32_t j = 0; j < arts[i].connection_count; ++j) {
++			const struct DmDlsArticulatorConnection* c = &arts[i].connections[j];
++			bool pressure = DmDls_usesPressure(c);
++			if (!pressure && c->destination != DmDlsArticulatorDestination_REVERB) continue;
++			if (inherited && DmDls_hasConnection(region->articulators, region->articulator_count, c)) continue;
++			float source = DmDls_transform(DmDls_source(c->source, state), c->source_transform);
++			float control = DmDls_transform(DmDls_source(c->control, state), c->control_transform);
++			float amount = DmDls_transform(source * control, c->output_transform) * (c->scale / 65536.0f);
++			switch (c->destination) {
++			case DmDlsArticulatorDestination_PITCH:
++				out->pitch += amount;
++				break;
++			case DmDlsArticulatorDestination_ATTENUATION:
++				out->gain += amount * 0.1f;
++				break;
++			case DmDlsArticulatorDestination_PAN:
++				out->pan += amount / 1000.0f;
++				break;
++			case DmDlsArticulatorDestination_FILTER_CUTOFF:
++				out->filter += amount;
++				break;
++			case DmDlsArticulatorDestination_FILTER_Q:
++				out->filter_q += amount;
++				break;
++			case DmDlsArticulatorDestination_REVERB:
++				out->reverb += amount / 1000.0f;
++				if (c->source == DmDlsArticulatorSource_CC91 && c->control == DmDlsArticulatorSource_NONE) *explicit_send = true;
++				break;
++			default: break;
++			}
++		}
++	}
++}
++
++static void DmDls_modulateVoice(const void* instrument_context, const void* region_context, const struct tsf_dls_input* state, struct tsf_dls_modulation* out) {
++	const DmDlsInstrument* instrument = instrument_context;
++	const DmDlsRegion* region = region_context;
++	bool explicit_send = false;
++	DmDls_modulateArticulators(instrument->articulators, instrument->articulator_count, region, true, state, out, &explicit_send);
++	DmDls_modulateArticulators(region->articulators, region->articulator_count, region, false, state, out, &explicit_send);
++	if (!explicit_send && state->controls != NULL) out->reverb += state->controls[91];
++	out->reverb = DmDls_clamp(out->reverb, 0, 1);
++}
++
++static bool DmDls_checkPressureDestinations(const DmDlsArticulator* arts, uint32_t count) {
++	for (uint32_t i = 0; i < count; ++i) {
++		for (uint32_t j = 0; j < arts[i].connection_count; ++j) {
++			const struct DmDlsArticulatorConnection* c = &arts[i].connections[j];
++			bool pressure = DmDls_usesPressure(c);
++			if (!pressure || c->scale == 0) continue;
++			if (c->destination != DmDlsArticulatorDestination_PITCH && c->destination != DmDlsArticulatorDestination_ATTENUATION && c->destination != DmDlsArticulatorDestination_PAN && c->destination != DmDlsArticulatorDestination_FILTER_CUTOFF && c->destination != DmDlsArticulatorDestination_FILTER_Q && c->destination != DmDlsArticulatorDestination_REVERB) {
++				Dm_report(DmLogLevel_WARN, "Unsupported DLS pressure destination: %u", (unsigned) c->destination);
++				return false;
++			}
++		}
++	}
++
++	return true;
++}
++
+ // We export this function for the tools.
+ static void Dm_freeHydra(struct tsf_hydra* hydra) {
+ 	Dm_free(hydra->phdrs);
+@@ -659,6 +794,20 @@ DmResult DmSynth_createTsfForDls(DmDls* dls, tsf** out) {
+ 	}
+ 
+ 	res->fontSamples = pcm;
++	for (uint32_t i = 0; i < dls->instrument_count; ++i) {
++		DmDlsInstrument* instrument = &dls->instruments[i];
++		bool pressure_supported = DmDls_checkPressureDestinations(instrument->articulators, instrument->articulator_count);
++		for (uint32_t j = 0; j < instrument->region_count; ++j) {
++			if (pressure_supported) pressure_supported = DmDls_checkPressureDestinations(instrument->regions[j].articulators, instrument->regions[j].articulator_count);
++			if (!tsf_bind_dls_region(res, DmDls_getSynthBank(instrument->bank), (int) instrument->patch, (int) j, (int) instrument->region_count, instrument, &instrument->regions[j], &DmDls_modulateVoice)) {
++				Dm_report(DmLogLevel_ERROR, "DLS modulation region mapping is inconsistent");
++				tsf_close(res);
++				*out = NULL;
++				Dm_freeHydra(&hydra);
++				return DmResult_FILE_CORRUPT;
++			}
++		}
++	}
+ 
+ 	// Lastly, free up all the hydra stuff
+ 	Dm_freeHydra(&hydra);
+diff --git a/vendor/TinySoundFont/tsf.h b/vendor/TinySoundFont/tsf.h
+index 7e194ba..fe61c2c 100644
+--- a/vendor/TinySoundFont/tsf.h
++++ b/vendor/TinySoundFont/tsf.h
+@@ -29,6 +29,19 @@ enum TSFOutputMode
+ 	TSF_MONO
+ };
+ 
++// Private DLS bridge: pointers refer to the retained source collection.
++struct tsf_dls_input
++{
++	int key;
++	float velocity, amp_env, mod_env, mod_lfo, vib_lfo;
++	float channel_pressure, poly_pressure, pitch_wheel, pitch_range;
++	const float* controls;
++};
++struct tsf_dls_modulation { float pitch, gain, filter, filter_q, pan, reverb; };
++
++struct tsf;
++TSFDEF int tsf_bind_dls_region(struct tsf* f, int bank, int program, int index, int count, const void* instrument, const void* region, void (*modulate)(const void*, const void*, const struct tsf_dls_input*, struct tsf_dls_modulation*));
++
+ // The load functions will return a pointer to a struct tsf which all functions
+ // thereafter take as the first parameter.
+ // On error the tsf_load* functions will return NULL most likely due to invalid
+@@ -191,6 +204,9 @@ TSFDEF int tsf_channel_set_pan(tsf* f, int channel, float pan);
+ TSFDEF int tsf_channel_set_volume(tsf* f, int channel, float volume);
+ TSFDEF int tsf_channel_set_pitchwheel(tsf* f, int channel, int pitch_wheel);
+ TSFDEF int tsf_channel_set_pitchrange(tsf* f, int channel, float pitch_range);
++TSFDEF int tsf_channel_set_pressure(tsf* f, int channel, int key, float value);
++TSFDEF int tsf_channel_set_dls_control(tsf* f, int channel, int control, float value);
++TSFDEF void tsf_render_float_buses(tsf* f, float* dry, float* reverb, int samples, int mixing, float factor);
+ TSFDEF int tsf_channel_set_tuning(tsf* f, int channel, float tuning);
+ 
+ // Start or stop playing notes on a channel (needs channel preset to be set)
+@@ -235,6 +251,9 @@ struct tsf_hydra
+ 
+ TSFDEF int tsf_load_presets(tsf* res, struct tsf_hydra *hydra, unsigned int fontSampleCount);
+ 
++// Private in-memory DLS bridge operator; never written to an SF2 or game asset.
++#define TSF_DLS_SELF_EXCLUSIVE 0x8000
++
+ union tsf_hydra_genamount { struct { tsf_u8 lo, hi; } range; tsf_s16 shortAmount; tsf_u16 wordAmount; };
+ struct tsf_hydra_phdr { tsf_char20 presetName; tsf_u16 preset, bank, presetBagNdx; tsf_u32 library, genre, morphology; };
+ struct tsf_hydra_pbag { tsf_u16 genNdx, modNdx; };
+@@ -381,9 +400,11 @@ struct tsf_voice_envelope { float level, slope; int samplesUntilNextSegment; sho
+ struct tsf_voice_lowpass { double QInv, a0, a1, b1, b2, z1, z2; TSF_BOOL active; };
+ struct tsf_voice_lfo { int samplesUntil; float level, delta; };
+ 
++
+ struct tsf_region
+ {
+ 	int loop_mode;
++	TSF_BOOL dls_self_exclusive;
+ 	unsigned int sample_rate;
+ 	unsigned char lokey, hikey, lovel, hivel;
+ 	unsigned int group, offset, end, loop_start, loop_end;
+@@ -396,6 +417,9 @@ struct tsf_region
+ 	int freqModLFO, modLfoToPitch;
+ 	float delayVibLFO;
+ 	int freqVibLFO, vibLfoToPitch;
++	const void* dls_instrument;
++	const void* dls_region;
++	void (*dls_modulate)(const void* instrument, const void* region, const struct tsf_dls_input* input, struct tsf_dls_modulation* output);
+ };
+ 
+ struct tsf_preset
+@@ -423,6 +447,7 @@ struct tsf_channel
+ {
+ 	unsigned short presetIndex, bank, pitchWheel, midiPan, midiVolume, midiExpression, midiRPN, midiData;
+ 	float panOffset, gainDB, pitchRange, tuning;
++	float dlsPressure, dlsPolyPressure[128], dlsControls[128];
+ };
+ 
+ struct tsf_channels
+@@ -572,6 +597,11 @@ static void tsf_region_operator(struct tsf_region* region, tsf_u16 genOper, unio
+ 	};
+ 	#undef _TSFREGIONOFFSET
+ 	#undef _TSFREGIONENVOFFSET
++	if (amount && genOper == TSF_DLS_SELF_EXCLUSIVE)
++	{
++		region->dls_self_exclusive = (amount->wordAmount != 0);
++		return;
++	}
+ 	if (amount)
+ 	{
+ 		int offset;
+@@ -1172,31 +1202,33 @@ static void tsf_voice_calcpitchratio(struct tsf_voice* v, float pitchShift, floa
+ 	v->pitchOutputFactor = v->region->sample_rate / (tsf_timecents2Secsd(v->region->pitch_keycenter * 100.0) * outSampleRate);
+ }
+ 
+-static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, int numSamples, float factor)
++static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, float* reverbBuffer, int numSamples, float factor)
+ {
+ 	struct tsf_region* region = v->region;
+ 	float* input = f->fontSamples;
+ 	float* outL = outputBuffer;
++	float* outReverb = reverbBuffer;
++	TSF_BOOL dls = region->dls_modulate != TSF_NULL;
+ 	float* outR = (f->outputmode == TSF_STEREO_UNWEAVED ? outL + numSamples : TSF_NULL);
+ 
+ 	// Cache some values, to give them at least some chance of ending up in registers.
+-	TSF_BOOL updateModEnv = (region->modEnvToPitch || region->modEnvToFilterFc);
+-	TSF_BOOL updateModLFO = (v->modlfo.delta && (region->modLfoToPitch || region->modLfoToFilterFc || region->modLfoToVolume));
+-	TSF_BOOL updateVibLFO = (v->viblfo.delta && (region->vibLfoToPitch));
++	TSF_BOOL updateModEnv = (dls || region->modEnvToPitch || region->modEnvToFilterFc);
++	TSF_BOOL updateModLFO = (v->modlfo.delta && (dls || region->modLfoToPitch || region->modLfoToFilterFc || region->modLfoToVolume));
++	TSF_BOOL updateVibLFO = (v->viblfo.delta && (dls || region->vibLfoToPitch));
+ 	TSF_BOOL isLooping    = (v->loopStart < v->loopEnd);
+ 	unsigned int tmpLoopStart = v->loopStart, tmpLoopEnd = v->loopEnd;
+ 	double tmpSampleEndDbl = (double)region->end, tmpLoopEndDbl = (double)tmpLoopEnd + 1.0;
+ 	double tmpSourceSamplePosition = v->sourceSamplePosition;
+ 	struct tsf_voice_lowpass tmpLowpass = v->lowpass;
+ 
+-	TSF_BOOL dynamicLowpass = (region->modLfoToFilterFc || region->modEnvToFilterFc);
++	TSF_BOOL dynamicLowpass = (dls || region->modLfoToFilterFc || region->modEnvToFilterFc);
+ 	float tmpSampleRate = f->outSampleRate, tmpInitialFilterFc, tmpModLfoToFilterFc, tmpModEnvToFilterFc;
+ 
+-	TSF_BOOL dynamicPitchRatio = (region->modLfoToPitch || region->modEnvToPitch || region->vibLfoToPitch);
++	TSF_BOOL dynamicPitchRatio = (dls || region->modLfoToPitch || region->modEnvToPitch || region->vibLfoToPitch);
+ 	double pitchRatio;
+ 	float tmpModLfoToPitch, tmpVibLfoToPitch, tmpModEnvToPitch;
+ 
+-	TSF_BOOL dynamicGain = (region->modLfoToVolume != 0);
++	TSF_BOOL dynamicGain = (dls || region->modLfoToVolume != 0);
+ 	float noteGain = 0, tmpModLfoToVolume;
+ 
+ 	if (dynamicLowpass) tmpInitialFilterFc = (float)region->initialFilterFc, tmpModLfoToFilterFc = (float)region->modLfoToFilterFc, tmpModEnvToFilterFc = (float)region->modEnvToFilterFc;
+@@ -1214,19 +1246,50 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
+ 		int blockSamples = (numSamples > TSF_RENDER_EFFECTSAMPLEBLOCK ? TSF_RENDER_EFFECTSAMPLEBLOCK : numSamples);
+ 		numSamples -= blockSamples;
+ 
++		struct tsf_dls_modulation modulation = {0};
++		float panLeft = v->panFactorLeft, panRight = v->panFactorRight;
++		if (dls)
++		{
++			struct tsf_dls_input state = {0};
++			state.key = v->playingKey;
++			state.velocity = v->ampenv.midiVelocity / 127.0f;
++			state.amp_env = v->ampenv.level;
++			state.mod_env = v->modenv.level;
++			state.mod_lfo = v->modlfo.level;
++			state.vib_lfo = v->viblfo.level;
++			if (f->channels && v->playingChannel >= 0 && v->playingChannel < f->channels->channelNum)
++			{
++				struct tsf_channel* channel = &f->channels->channels[v->playingChannel];
++				state.channel_pressure = channel->dlsPressure;
++				state.poly_pressure = v->playingKey >= 0 && v->playingKey < 128 ? channel->dlsPolyPressure[v->playingKey] : 0;
++				state.controls = channel->dlsControls;
++				state.pitch_wheel = channel->pitchWheel / 16383.0f;
++				state.pitch_range = channel->pitchRange;
++			}
++			region->dls_modulate(region->dls_instrument, region->dls_region, &state, &modulation);
++			if (modulation.pan != 0)
++			{
++				float pan = v->panFactorRight * v->panFactorRight - 0.5f + modulation.pan;
++				if (pan < -0.5f) pan = -0.5f;
++				if (pan > 0.5f) pan = 0.5f;
++				panLeft = TSF_SQRTF(0.5f - pan);
++				panRight = TSF_SQRTF(0.5f + pan);
++			}
++		}
+ 		if (dynamicLowpass)
+ 		{
+-			float fres = tmpInitialFilterFc + v->modlfo.level * tmpModLfoToFilterFc + v->modenv.level * tmpModEnvToFilterFc;
++			float fres = tmpInitialFilterFc + v->modlfo.level * tmpModLfoToFilterFc + v->modenv.level * tmpModEnvToFilterFc + modulation.filter;
+ 			float lowpassFc = (fres <= 13500 ? tsf_cents2Hertz(fres) / tmpSampleRate : 1.0f);
+ 			tmpLowpass.active = (lowpassFc < 0.499f);
++			if (dls) tmpLowpass.QInv = 1.0 / TSF_POW(10.0, (region->initialFilterQ + modulation.filter_q) / 200.0);
+ 			if (tmpLowpass.active) tsf_voice_lowpass_setup(&tmpLowpass, lowpassFc);
+ 		}
+ 
+ 		if (dynamicPitchRatio)
+-			pitchRatio = tsf_timecents2Secsd(v->pitchInputTimecents + (v->modlfo.level * tmpModLfoToPitch + v->viblfo.level * tmpVibLfoToPitch + v->modenv.level * tmpModEnvToPitch)) * v->pitchOutputFactor;
++			pitchRatio = tsf_timecents2Secsd(v->pitchInputTimecents + (v->modlfo.level * tmpModLfoToPitch + v->viblfo.level * tmpVibLfoToPitch + v->modenv.level * tmpModEnvToPitch) + modulation.pitch) * v->pitchOutputFactor;
+ 
+ 		if (dynamicGain)
+-			noteGain = tsf_decibelsToGain(v->noteGainDB + (v->modlfo.level * tmpModLfoToVolume));
++			noteGain = tsf_decibelsToGain(v->noteGainDB + (v->modlfo.level * tmpModLfoToVolume) + modulation.gain);
+ 
+ 		gainMono = noteGain * v->ampenv.level;
+ 
+@@ -1241,7 +1304,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
+ 		switch (f->outputmode)
+ 		{
+ 			case TSF_STEREO_INTERLEAVED:
+-				gainLeft = gainMono * v->panFactorLeft, gainRight = gainMono * v->panFactorRight;
++				gainLeft = gainMono * panLeft, gainRight = gainMono * panRight;
+ 				while (blockSamples-- && tmpSourceSamplePosition < tmpSampleEndDbl)
+ 				{
+ 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
+@@ -1254,6 +1317,11 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
+ 
+ 					*outL++ += val * gainLeft * factor;
+ 					*outL++ += val * gainRight * factor;
++					if (outReverb)
++					{
++						*outReverb++ += val * gainLeft * factor * modulation.reverb;
++						*outReverb++ += val * gainRight * factor * modulation.reverb;
++					}
+ 
+ 					// Next sample.
+ 					tmpSourceSamplePosition += pitchRatio;
+@@ -1262,7 +1330,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
+ 				break;
+ 
+ 			case TSF_STEREO_UNWEAVED:
+-				gainLeft = gainMono * v->panFactorLeft, gainRight = gainMono * v->panFactorRight;
++				gainLeft = gainMono * panLeft, gainRight = gainMono * panRight;
+ 				while (blockSamples-- && tmpSourceSamplePosition < tmpSampleEndDbl)
+ 				{
+ 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
+@@ -1521,6 +1589,21 @@ TSFDEF int tsf_note_on(tsf* f, int preset_index, int key, float vel)
+ 		struct tsf_voice *voice, *v, *vEnd; TSF_BOOL doLoop; float lowpassFilterQDB, lowpassFc;
+ 		if (key < region->lokey || key > region->hikey || midiVelocity < region->lovel || midiVelocity > region->hivel) continue;
+ 
++		// DLS defaults to a note-off on retrigger; preserve each region's release.
++		// Scope it to this channel/key/region, retaining simultaneous layers.
++		if (region->dls_self_exclusive && f->voiceNum != 0)
++		{
++			for (v = f->voices, vEnd = v + f->voiceNum; v != vEnd; v++)
++			{
++				if (v->playingPreset == preset_index && v->playingKey == key && v->region == region &&
++					v->playIndex != (unsigned int)voicePlayIndex && v->ampenv.segment < TSF_SEGMENT_RELEASE &&
++					(!f->channels || v->playingChannel == f->channels->activeChannel))
++				{
++					tsf_voice_end(f, v);
++				}
++			}
++		}
++
+ 		voice = TSF_NULL, v = f->voices, vEnd = v + f->voiceNum;
+ 		if (region->group)
+ 		{
+@@ -1689,13 +1772,19 @@ TSFDEF void tsf_render_short(tsf* f, short* buffer, int samples, int flag_mixing
+ 	}
+ }
+ 
+-TSFDEF void tsf_render_float(tsf* f, float* buffer, int samples, int flag_mixing, float factor)
++TSFDEF void tsf_render_float_buses(tsf* f, float* buffer, float* reverb, int samples, int flag_mixing, float factor)
+ {
+ 	struct tsf_voice *v = f->voices, *vEnd = v + f->voiceNum;
+ 	if (!flag_mixing) TSF_MEMSET(buffer, 0, (f->outputmode == TSF_MONO ? 1 : 2) * sizeof(float) * samples);
++	if (reverb && !flag_mixing) TSF_MEMSET(reverb, 0, 2 * sizeof(float) * samples);
+ 	for (; v != vEnd; v++)
+ 		if (v->playingPreset != -1)
+-			tsf_voice_render(f, v, buffer, samples, factor);
++			tsf_voice_render(f, v, buffer, reverb, samples, factor);
++}
++
++TSFDEF void tsf_render_float(tsf* f, float* buffer, int samples, int flag_mixing, float factor)
++{
++	tsf_render_float_buses(f, buffer, TSF_NULL, samples, flag_mixing, factor);
+ }
+ 
+ static void tsf_channel_setup_voice(tsf* f, struct tsf_voice* v)
+@@ -1742,10 +1831,59 @@ static struct tsf_channel* tsf_channel_init(tsf* f, int channel)
+ 		c->gainDB = 0.0f;
+ 		c->pitchRange = 2.0f;
+ 		c->tuning = 0.0f;
++		c->dlsPressure = 0;
++		TSF_MEMSET(c->dlsPolyPressure, 0, sizeof c->dlsPolyPressure);
++		TSF_MEMSET(c->dlsControls, 0, sizeof c->dlsControls);
++		c->dlsControls[7] = c->dlsControls[11] = 1;
++		c->dlsControls[10] = 0.5f;
++		c->dlsControls[91] = 40.0f / 127.0f;
+ 	}
+ 	return &f->channels->channels[channel];
+ }
+ 
++TSFDEF int tsf_bind_dls_region(tsf* f, int bank, int program, int index, int count, const void* instrument, const void* region, void (*modulate)(const void*, const void*, const struct tsf_dls_input*, struct tsf_dls_modulation*))
++{
++	int preset = tsf_get_presetindex(f, bank, program);
++	struct tsf_region* target;
++	if (preset < 0 || f->presets[preset].regionNum != count || index < 0 || index >= count) return 0;
++	target = &f->presets[preset].regions[index];
++	target->dls_instrument = instrument;
++	target->dls_region = region;
++	target->dls_modulate = modulate;
++	return 1;
++}
++
++TSFDEF int tsf_channel_set_pressure(tsf* f, int channel, int key, float value)
++{
++	struct tsf_channel* c;
++	if (channel < 0 || key < -1 || key > 127) return 0;
++	c = tsf_channel_init(f, channel);
++	if (!c) return 0;
++	if (value < 0) value = 0;
++	if (value > 1) value = 1;
++	if (key < 0)
++	{
++		c->dlsPressure = value;
++	}
++	else
++	{
++		c->dlsPolyPressure[key] = value;
++	}
++	return 1;
++}
++
++TSFDEF int tsf_channel_set_dls_control(tsf* f, int channel, int control, float value)
++{
++	struct tsf_channel* c;
++	if (channel < 0 || control < 0 || control > 127) return 0;
++	c = tsf_channel_init(f, channel);
++	if (!c) return 0;
++	if (value < 0) value = 0;
++	if (value > 1) value = 1;
++	c->dlsControls[control] = value;
++	return 1;
++}
++
+ static void tsf_channel_applypitch(tsf* f, int channel, struct tsf_channel* c)
+ {
+ 	struct tsf_voice *v, *vEnd;

@@ -4,6 +4,11 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <mmsystem.h>
+#include <mmreg.h>
+#include <dsound.h>
+#include <mediaobj.h>
+#include <uuids.h>
+#include <wrl/client.h>
 #define DM_STATIC 1
 #include <dmusic.h>
 #include "RemasterLog.h"
@@ -44,6 +49,10 @@ namespace NDirectMusicDriver
 
 	struct Gedx8Audiopath
 	{
+		std::uint64_t identity = 0;
+		bool hasReverb = false;
+		bool sharedSend = false;
+		DmWavesReverb reverb{ };
 		bool active = false;
 		float initialAttenuation = 0;
 		float targetAttenuation = 0;
@@ -67,6 +76,8 @@ namespace NDirectMusicDriver
 		std::mutex playbackMutex;
 		std::array<WAVEHDR, BufferCount> headers{ };
 		std::array<std::array<std::int16_t, FramesPerBuffer * 2>, BufferCount> samples{ };
+		std::uint32_t sampleRate = 0;
+		std::uint64_t nextPathIdentity = 0;
 		Gedx8Audiopath* currentPath = nullptr;
 		Gedx8LoadedObject* requestedObject = nullptr;
 		Gedx8LoadedObject* reportedObject = nullptr;
@@ -196,9 +207,185 @@ namespace NDirectMusicDriver
 			return path.initialAttenuation + (path.targetAttenuation - path.initialAttenuation) * phase;
 		}
 
+		// Created, processed and released entirely on the render thread.
+		class WavesReverbEffect
+		{
+			using Samples = std::array<float, Gedx8DriverInstance::FramesPerBuffer * 2>;
+			HRESULT mApartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+			Microsoft::WRL::ComPtr<IMediaObject> mMedia;
+			Microsoft::WRL::ComPtr<IMediaObjectInPlace> mProcessor;
+			Microsoft::WRL::ComPtr<IDirectSoundFXWavesReverb> mParameters;
+			std::uint64_t mPathIdentity = 0;
+			std::uint64_t mFrames = 0;
+			bool mFloat = true;
+			bool mReady = false;
+
+			HRESULT SetFormat(std::uint32_t sampleRate, bool floatingPoint) noexcept
+			{
+				const WORD bits = floatingPoint ? 32 : 16;
+				WAVEFORMATEX format{ static_cast<WORD>(floatingPoint ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM), 2, sampleRate, sampleRate * 2 * bits / 8, static_cast<WORD>(2 * bits / 8), bits, 0 };
+				DMO_MEDIA_TYPE type{ };
+				type.majortype = MEDIATYPE_Audio;
+				type.subtype = floatingPoint ? MEDIASUBTYPE_IEEE_FLOAT : MEDIASUBTYPE_PCM;
+				type.bFixedSizeSamples = TRUE;
+				type.lSampleSize = format.nBlockAlign;
+				type.formattype = FORMAT_WaveFormatEx;
+				type.cbFormat = sizeof(format);
+				type.pbFormat = reinterpret_cast<BYTE*>(&format);
+				const HRESULT input = mMedia->SetInputType(0, &type, 0);
+
+				return input == S_OK ? mMedia->SetOutputType(0, &type, 0) : input;
+			}
+
+			HRESULT Configure(const Gedx8Audiopath& path, std::uint32_t sampleRate) noexcept
+			{
+				constexpr GUID effectClass{ 0x87fc0268, 0x9a55, 0x4360, { 0x95, 0xaa, 0x00, 0x4a, 0x1d, 0x9d, 0xe2, 0x6c } };
+				constexpr GUID parameterInterface{ 0x46858c3a, 0x0dc6, 0x45e3, { 0xb7, 0x60, 0xd4, 0xee, 0xf1, 0x6c, 0xb3, 0x25 } };
+
+				if (FAILED(mApartment))
+					return mApartment;
+
+				HRESULT result = CoCreateInstance(effectClass, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(mMedia.ReleaseAndGetAddressOf()));
+
+				if (FAILED(result))
+					return result;
+
+				result = mMedia.As(&mProcessor);
+
+				if (FAILED(result))
+					return result;
+
+				result = mMedia->QueryInterface(parameterInterface, reinterpret_cast<void**>(mParameters.ReleaseAndGetAddressOf()));
+
+				if (FAILED(result))
+					return result;
+
+				mFloat = true;
+				result = SetFormat(sampleRate, true);
+
+				if (result != S_OK)
+				{
+					mMedia->SetOutputType(0, nullptr, DMO_SET_TYPEF_CLEAR);
+					mMedia->SetInputType(0, nullptr, DMO_SET_TYPEF_CLEAR);
+					mFloat = false;
+					result = SetFormat(sampleRate, false);
+				}
+
+				if (result != S_OK)
+					return FAILED(result) ? result : E_FAIL;
+
+				DSFXWavesReverb parameters{ path.reverb.input_gain, path.reverb.reverb_mix, path.reverb.reverb_time, path.reverb.high_frequency_ratio };
+				result = path.sharedSend ? mParameters->GetAllParameters(&parameters) : mParameters->SetAllParameters(&parameters);
+
+				if (FAILED(result))
+					return result;
+
+				result = mMedia->AllocateStreamingResources();
+
+				if (SUCCEEDED(result))
+				{
+					NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "music_reverb_ready", "rate=%u format=%s routing=%s input_db=%.3f mix_db=%.3f decay_ms=%.3f high_frequency_ratio=%.6f", sampleRate, mFloat ? "float32" : "pcm16", path.sharedSend ? "shared_send" : "insert", parameters.fInGain, parameters.fReverbMix, parameters.fReverbTime, parameters.fHighFreqRTRatio);
+				}
+
+				return result;
+			}
+
+		  public:
+			~WavesReverbEffect()
+			{
+				mParameters.Reset();
+				mProcessor.Reset();
+				mMedia.Reset();
+
+				if (SUCCEEDED(mApartment))
+					CoUninitialize();
+			}
+
+			bool Process(const Gedx8Audiopath* path, std::uint32_t sampleRate, Samples& samples) noexcept
+			{
+				const auto identity = path != nullptr && path->hasReverb ? path->identity : 0;
+
+				if (identity != mPathIdentity)
+				{
+					mReady = false;
+					mParameters.Reset();
+					mProcessor.Reset();
+					mMedia.Reset();
+					mFrames = 0;
+					mPathIdentity = identity;
+
+					if (identity != 0)
+					{
+						const HRESULT result = Configure(*path, sampleRate);
+						mReady = SUCCEEDED(result);
+
+						if (!mReady)
+							Report("music_reverb_unavailable", "Windows Waves effect; using dry music", static_cast<std::uint32_t>(result));
+					}
+				}
+
+				if (!mReady)
+				{
+
+					return false;
+				}
+
+				const auto dry = samples;
+				const auto timestamp = static_cast<REFERENCE_TIME>(mFrames * 10000000 / sampleRate);
+				HRESULT result;
+
+				if (mFloat)
+				{
+					result = mProcessor->Process(static_cast<ULONG>(sizeof(samples)), reinterpret_cast<BYTE*>(samples.data()), timestamp, DMO_INPLACE_NORMAL);
+				}
+				else
+				{
+					std::array<std::int16_t, std::tuple_size_v<Samples>> pcm{ };
+
+					for (std::size_t i = 0; i < pcm.size(); ++i)
+					{
+						pcm[i] = std::isfinite(samples[i]) ? static_cast<std::int16_t>(std::clamp(samples[i], -1.0f, 1.0f) * 32767.0f) : 0;
+					}
+
+					result = mProcessor->Process(static_cast<ULONG>(sizeof(pcm)), reinterpret_cast<BYTE*>(pcm.data()), timestamp, DMO_INPLACE_NORMAL);
+
+					if (SUCCEEDED(result))
+					{
+						for (std::size_t i = 0; i < pcm.size(); ++i)
+						{
+							samples[i] = pcm[i] / 32768.0f;
+						}
+					}
+				}
+
+				mFrames += samples.size() / 2;
+
+				if (SUCCEEDED(result) && std::any_of(samples.begin(), samples.end(), [](float value)
+				                                     {
+
+					                                     return !std::isfinite(value);
+				                                     }))
+				{
+					result = E_UNEXPECTED;
+				}
+
+				if (FAILED(result))
+				{
+					samples = dry;
+					mReady = false;
+					Report("music_reverb_failed", "processing; using dry music", static_cast<std::uint32_t>(result));
+				}
+
+				return SUCCEEDED(result);
+			}
+		};
+
 		void Render(Gedx8DriverInstance& instance) noexcept
 		{
 			const HANDLE events[]{ instance.stop, instance.completed };
+			WavesReverbEffect reverb;
+			std::array<float, Gedx8DriverInstance::FramesPerBuffer * 2> floatingSamples{ };
+			std::array<float, Gedx8DriverInstance::FramesPerBuffer * 2> reverbSamples{ };
 
 			for (;;)
 			{
@@ -228,8 +415,21 @@ namespace NDirectMusicDriver
 						const auto* path = instance.currentPath;
 						const float attenuation = instance.masterAttenuation + (path != nullptr ? Attenuation(*path) : 0.0f);
 						const float gain = path == nullptr || !path->active || attenuation <= -10000.0f ? 0.0f : std::pow(10.0f, attenuation / 2000.0f);
-						DmPerformance_setVolume(instance.performance, gain);
-						result = DmPerformance_renderPcm(instance.performance, instance.samples[index].data(), instance.samples[index].size(), static_cast<DmRenderOptions>(DmRender_SHORT | DmRender_STEREO));
+						DmPerformance_setVolume(instance.performance, 1.0f);
+						const bool sharedSend = path != nullptr && path->sharedSend;
+						result = sharedSend ? DmPerformance_renderStereoBuses(instance.performance, floatingSamples.data(), reverbSamples.data(), Gedx8DriverInstance::FramesPerBuffer) : DmPerformance_renderPcm(instance.performance, floatingSamples.data(), floatingSamples.size(), static_cast<DmRenderOptions>(DmRender_FLOAT | DmRender_STEREO));
+
+						if (result == DmResult_SUCCESS)
+						{
+							const bool processed = reverb.Process(path != nullptr && path->active ? path : nullptr, instance.sampleRate, sharedSend ? reverbSamples : floatingSamples);
+
+							for (std::size_t sample = 0; sample < floatingSamples.size(); ++sample)
+							{
+								const float wet = sharedSend && processed ? reverbSamples[sample] : 0.0f;
+								const float value = (floatingSamples[sample] + wet) * gain;
+								instance.samples[index][sample] = std::isfinite(value) ? static_cast<std::int16_t>(std::clamp(value, -1.0f, 1.0f) * 32767.0f) : 0;
+							}
+						}
 
 						if (result == DmResult_SUCCESS && instance.requestedObject != nullptr && instance.reportedObject != instance.requestedObject && NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer) && DmPerformance_isPlaying(instance.performance, instance.requestedObject->segment) != 0)
 						{
@@ -388,6 +588,7 @@ namespace NDirectMusicDriver
 			}
 
 			instance->failed.store(false);
+			instance->sampleRate = config->sampleRate;
 			instance->stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 			instance->completed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
@@ -445,7 +646,7 @@ namespace NDirectMusicDriver
 				return 0;
 			}
 
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "music_ready", "backend=GothicKit rate=%u channels=2 bits=16", config->sampleRate);
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "music_ready", "backend=GothicKit revision=12 rate=%u channels=2 bits=16 effects=WindowsWaves pressure=DLS", config->sampleRate);
 
 			return 1;
 		}
@@ -569,6 +770,24 @@ namespace NDirectMusicDriver
 		{
 			auto path = std::make_unique<Gedx8Audiopath>();
 			const std::lock_guard<std::mutex> lock(instance->playbackMutex);
+			path->identity = ++instance->nextPathIdentity;
+			path->sharedSend = object != nullptr ? DmSegment_hasSharedReverb(object->segment) != 0 : config->type == 3;
+			path->hasReverb = path->sharedSend || (object != nullptr && DmSegment_getWavesReverb(object->segment, &path->reverb) == DmResult_SUCCESS);
+
+			if (path->hasReverb && !path->sharedSend)
+			{
+				const auto& reverb = path->reverb;
+				path->hasReverb = std::isfinite(reverb.input_gain) && std::isfinite(reverb.reverb_mix) && std::isfinite(reverb.reverb_time) && std::isfinite(reverb.high_frequency_ratio) && reverb.input_gain >= DSFX_WAVESREVERB_INGAIN_MIN && reverb.input_gain <= DSFX_WAVESREVERB_INGAIN_MAX && reverb.reverb_mix >= DSFX_WAVESREVERB_REVERBMIX_MIN && reverb.reverb_mix <= DSFX_WAVESREVERB_REVERBMIX_MAX && reverb.reverb_time >= DSFX_WAVESREVERB_REVERBTIME_MIN && reverb.reverb_time <= DSFX_WAVESREVERB_REVERBTIME_MAX && reverb.high_frequency_ratio >= DSFX_WAVESREVERB_HIGHFREQRTRATIO_MIN && reverb.high_frequency_ratio <= DSFX_WAVESREVERB_HIGHFREQRTRATIO_MAX;
+
+				if (!path->hasReverb)
+					Report("music_reverb_invalid", "effect parameters outside Windows limits; using dry music");
+			}
+
+			if (object != nullptr && !path->hasReverb)
+			{
+				Report("music_reverb_not_configured", "no supported embedded effect; using dry music");
+			}
+
 			instance->paths.push_back(std::move(path));
 			*audiopathOut = instance->paths.back().get();
 
