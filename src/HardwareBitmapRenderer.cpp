@@ -10,6 +10,7 @@
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -27,6 +28,8 @@ namespace NRemaster::Rendering
 		using namespace NXBasics;
 		constexpr std::size_t MinimumSurfaceLimit = 128u * 1024u * 1024u;
 		constexpr std::size_t MaximumSurfaceLimit = 256u * 1024u * 1024u;
+		constexpr std::uint64_t MaximumAdaptiveSurfaceLimit = 1024ull * 1024u * 1024u;
+		constexpr ULONGLONG VideoMemorySampleMilliseconds = 1000;
 		constexpr ULONGLONG SlowCheckpointMilliseconds = 50;
 		constexpr std::size_t JournalLimit = 8192;
 		constexpr std::size_t JournalBackpressure = 4 * JournalLimit;
@@ -698,6 +701,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		ComPtr<ID3D11Device> device;
 		ComPtr<ID3D11DeviceContext> context;
+		ComPtr<IDXGIAdapter3> videoMemoryAdapter;
 		ComPtr<ID3D11ComputeShader> halfSizeShader;
 		ComPtr<ID3D11Buffer> halfSizeConstants;
 		ComPtr<ID3D11Texture2D> halfSizeSnapshot;
@@ -718,6 +722,9 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		SSparseProfile sparseProfile;
 		std::array<SRootReadbackProfile, static_cast<std::size_t>(ESurfaceRole::Count)> asyncRoots;
 		std::size_t surfaceBytes = 0, surfaceLimit = MinimumSurfaceLimit, peakSurfaceBytes = 0;
+		DXGI_QUERY_VIDEO_MEMORY_INFO videoMemory{ };
+		std::size_t adaptiveSurfaceLimit = 0;
+		ULONGLONG nextVideoMemorySample = 0;
 		std::uint64_t surfaceUse = 0, budgetPressure = 0, budgetCheckpoints = 0, cleanEvictions = 0, syncedEvictions = 0, oversizedRequests = 0;
 		bool usable = true;
 		bool asyncAvailable = true;
@@ -740,7 +747,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (SUCCEEDED(result))
 				return true;
 
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_hardware_failed", "revision=33 operation=%s HRESULT=0x%08X", operation, static_cast<unsigned>(result));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_hardware_failed", "revision=35 operation=%s HRESULT=0x%08X", operation, static_cast<unsigned>(result));
 
 			return false;
 		}
@@ -1150,7 +1157,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		void LogComparison(const char* reason, const SJournal& older, const SJournal& newer, std::size_t roots, std::uint64_t mismatches)
 		{
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_compare", "revision=33 reason=%s operations=%zu commands=%zu roots=%zu half_size_copies=%zu half_size_narrow_copies=%zu half_size_shared_root_copies=%zu draw_area_commands=%zu draw_area_hud_commands=%zu draw_area_16bit_commands=%zu terrain_commands=%zu darken_commands=%zu tile_fills=%zu hud_sprite_commands=%zu text_commands=%zu hud_shaded_alpha_commands=%zu minimap_copies=%zu minimap_frame_blends=%zu colour_keyed_copies=%zu hud_clears=%zu time_mask_commands=%zu batched_tile_fills=%zu double_byte_normal_commands=%zu batched_bitmap_images=%zu wrapped_copy_groups=%zu mismatched_pixels=%llu; software result retained", reason, newer.operations.size() + older.operations.size(), newer.commands + older.commands, roots, newer.halfSizeCopies + older.halfSizeCopies, newer.narrowHalfSizeCopies + older.narrowHalfSizeCopies, newer.sharedHalfSizeCopies + older.sharedHalfSizeCopies, newer.drawArea.total + older.drawArea.total, newer.drawArea.hud + older.drawArea.hud, newer.drawArea.highColor + older.drawArea.highColor, newer.terrain + older.terrain, newer.darken + older.darken, newer.tileFills + older.tileFills, newer.hudSprites + older.hudSprites, newer.textCommands + older.textCommands, newer.hudShadedAlpha + older.hudShadedAlpha, newer.minimapCopies + older.minimapCopies, newer.minimapFrameBlends + older.minimapFrameBlends, newer.colourKeyedCopies + older.colourKeyedCopies, newer.hudClears + older.hudClears, newer.timeMasks + older.timeMasks, newer.batchedTileFills + older.batchedTileFills, newer.doubleByteNormal + older.doubleByteNormal, newer.batchedBitmapImages + older.batchedBitmapImages, newer.wrappedCopyGroups + older.wrappedCopyGroups, static_cast<unsigned long long>(mismatches));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_compare", "revision=35 reason=%s operations=%zu commands=%zu roots=%zu half_size_copies=%zu half_size_narrow_copies=%zu half_size_shared_root_copies=%zu draw_area_commands=%zu draw_area_hud_commands=%zu draw_area_16bit_commands=%zu terrain_commands=%zu darken_commands=%zu tile_fills=%zu hud_sprite_commands=%zu text_commands=%zu hud_shaded_alpha_commands=%zu minimap_copies=%zu minimap_frame_blends=%zu colour_keyed_copies=%zu hud_clears=%zu time_mask_commands=%zu batched_tile_fills=%zu double_byte_normal_commands=%zu batched_bitmap_images=%zu wrapped_copy_groups=%zu mismatched_pixels=%llu; software result retained", reason, newer.operations.size() + older.operations.size(), newer.commands + older.commands, roots, newer.halfSizeCopies + older.halfSizeCopies, newer.narrowHalfSizeCopies + older.narrowHalfSizeCopies, newer.sharedHalfSizeCopies + older.sharedHalfSizeCopies, newer.drawArea.total + older.drawArea.total, newer.drawArea.hud + older.drawArea.hud, newer.drawArea.highColor + older.drawArea.highColor, newer.terrain + older.terrain, newer.darken + older.darken, newer.tileFills + older.tileFills, newer.hudSprites + older.hudSprites, newer.textCommands + older.textCommands, newer.hudShadedAlpha + older.hudShadedAlpha, newer.minimapCopies + older.minimapCopies, newer.minimapFrameBlends + older.minimapFrameBlends, newer.colourKeyedCopies + older.colourKeyedCopies, newer.hudClears + older.hudClears, newer.timeMasks + older.timeMasks, newer.batchedTileFills + older.batchedTileFills, newer.doubleByteNormal + older.doubleByteNormal, newer.batchedBitmapImages + older.batchedBitmapImages, newer.wrappedCopyGroups + older.wrappedCopyGroups, static_cast<unsigned long long>(mismatches));
 		}
 
 		void Summary()
@@ -1169,9 +1176,9 @@ void CS(uint3 id : SV_DispatchThreadID) {
 				return;
 			}
 
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_hardware_summary", "revision=33 surfaces=%zu surface_bytes=%zu journal_commands=%zu pending_commands=%zu async_queued=%llu async_published=%llu async_merged=%llu uploads=%llu copies=%llu half_size_copies=%llu tile_fills=%llu hud_sprite_commands=%llu text_commands=%llu hud_shaded_alpha_commands=%llu minimap_copies=%llu minimap_frame_blends=%llu colour_keyed_copies=%llu hud_clears=%llu time_mask_commands=%llu batched_tile_fills=%llu double_byte_normal_commands=%llu batched_bitmap_images=%llu commits=%llu checkpoints=%llu readbacks=%llu uploaded_pixels=%llu readback_pixels=%llu recoveries=%llu", surfaces.size(), surfaceBytes, journal.commands, pending.commands, static_cast<unsigned long long>(asyncQueued), static_cast<unsigned long long>(asyncPublished), static_cast<unsigned long long>(asyncMerged), static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(copies), static_cast<unsigned long long>(halfSizeCopies), static_cast<unsigned long long>(tileFills), static_cast<unsigned long long>(hudSprites), static_cast<unsigned long long>(textCommands), static_cast<unsigned long long>(hudShadedAlpha), static_cast<unsigned long long>(minimapCopies), static_cast<unsigned long long>(minimapFrameBlends), static_cast<unsigned long long>(colourKeyedCopies), static_cast<unsigned long long>(hudClears), static_cast<unsigned long long>(timeMasks), static_cast<unsigned long long>(batchedTileFills), static_cast<unsigned long long>(doubleByteNormal), static_cast<unsigned long long>(batchedBitmapImages), static_cast<unsigned long long>(commits), static_cast<unsigned long long>(checkpoints), static_cast<unsigned long long>(readbacks), static_cast<unsigned long long>(uploadPixels), static_cast<unsigned long long>(readbackPixels), static_cast<unsigned long long>(recoveries));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_hardware_summary", "revision=35 surfaces=%zu surface_bytes=%zu journal_commands=%zu pending_commands=%zu async_queued=%llu async_published=%llu async_merged=%llu uploads=%llu copies=%llu half_size_copies=%llu tile_fills=%llu hud_sprite_commands=%llu text_commands=%llu hud_shaded_alpha_commands=%llu minimap_copies=%llu minimap_frame_blends=%llu colour_keyed_copies=%llu hud_clears=%llu time_mask_commands=%llu batched_tile_fills=%llu double_byte_normal_commands=%llu batched_bitmap_images=%llu commits=%llu checkpoints=%llu readbacks=%llu uploaded_pixels=%llu readback_pixels=%llu recoveries=%llu", surfaces.size(), surfaceBytes, journal.commands, pending.commands, static_cast<unsigned long long>(asyncQueued), static_cast<unsigned long long>(asyncPublished), static_cast<unsigned long long>(asyncMerged), static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(copies), static_cast<unsigned long long>(halfSizeCopies), static_cast<unsigned long long>(tileFills), static_cast<unsigned long long>(hudSprites), static_cast<unsigned long long>(textCommands), static_cast<unsigned long long>(hudShadedAlpha), static_cast<unsigned long long>(minimapCopies), static_cast<unsigned long long>(minimapFrameBlends), static_cast<unsigned long long>(colourKeyedCopies), static_cast<unsigned long long>(hudClears), static_cast<unsigned long long>(timeMasks), static_cast<unsigned long long>(batchedTileFills), static_cast<unsigned long long>(doubleByteNormal), static_cast<unsigned long long>(batchedBitmapImages), static_cast<unsigned long long>(commits), static_cast<unsigned long long>(checkpoints), static_cast<unsigned long long>(readbacks), static_cast<unsigned long long>(uploadPixels), static_cast<unsigned long long>(readbackPixels), static_cast<unsigned long long>(recoveries));
 
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_shared_image_summary", "revision=33 journal_images=%zu pending_images=%zu shared_image_reuses=%llu journal_bytes=%zu pending_bytes=%zu", journal.assets.size(), pending.assets.size(), static_cast<unsigned long long>(sharedImageReuses), journal.bytes, pending.bytes);
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_shared_image_summary", "revision=35 journal_images=%zu pending_images=%zu shared_image_reuses=%llu journal_bytes=%zu pending_bytes=%zu", journal.assets.size(), pending.assets.size(), static_cast<unsigned long long>(sharedImageReuses), journal.bytes, pending.bytes);
 			sharedImageReuses = 0;
 
 			std::size_t stagingBytes = 0, cpuBytes = 0;
@@ -1183,22 +1190,22 @@ void CS(uint3 id : SV_DispatchThreadID) {
 				cpuBytes += surface.checkpointPixels.capacity() * sizeof(UINT);
 			}
 
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_readback_summary", "revision=33 sync_staging_creates=%llu async_staging_creates=%llu sync_staging_reuses=%llu async_staging_reuses=%llu cpu_buffer_grows=%llu prepare_ms=%llu copy_submit_ms=%llu map_copy_ms=%llu retained_staging_bytes=%zu retained_cpu_bytes=%zu", static_cast<unsigned long long>(stagingCreates[0]), static_cast<unsigned long long>(stagingCreates[1]), static_cast<unsigned long long>(stagingReuses[0]), static_cast<unsigned long long>(stagingReuses[1]), static_cast<unsigned long long>(cpuBufferGrows), static_cast<unsigned long long>(checkpointPrepareMilliseconds), static_cast<unsigned long long>(checkpointSubmitMilliseconds), static_cast<unsigned long long>(checkpointCollectMilliseconds), stagingBytes, cpuBytes);
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_readback_summary", "revision=35 sync_staging_creates=%llu async_staging_creates=%llu sync_staging_reuses=%llu async_staging_reuses=%llu cpu_buffer_grows=%llu prepare_ms=%llu copy_submit_ms=%llu map_copy_ms=%llu retained_staging_bytes=%zu retained_cpu_bytes=%zu", static_cast<unsigned long long>(stagingCreates[0]), static_cast<unsigned long long>(stagingCreates[1]), static_cast<unsigned long long>(stagingReuses[0]), static_cast<unsigned long long>(stagingReuses[1]), static_cast<unsigned long long>(cpuBufferGrows), static_cast<unsigned long long>(checkpointPrepareMilliseconds), static_cast<unsigned long long>(checkpointSubmitMilliseconds), static_cast<unsigned long long>(checkpointCollectMilliseconds), stagingBytes, cpuBytes);
 			stagingCreates = stagingReuses = { };
 			cpuBufferGrows = checkpointPrepareMilliseconds = checkpointSubmitMilliseconds = checkpointCollectMilliseconds = 0;
 
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_retirement_summary", "revision=33 retired_operations=%llu retired_commands=%llu retired_bytes=%llu skipped_baseline_roots=%llu skipped_baseline_pixels=%llu full_copy_replacements=%llu retired_copy_operations=%llu", static_cast<unsigned long long>(retiredOperations), static_cast<unsigned long long>(retiredCommands), static_cast<unsigned long long>(retiredBytes), static_cast<unsigned long long>(skippedBaselineRoots), static_cast<unsigned long long>(skippedBaselinePixels), static_cast<unsigned long long>(fullCopyReplacements), static_cast<unsigned long long>(retiredCopyOperations));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_retirement_summary", "revision=35 retired_operations=%llu retired_commands=%llu retired_bytes=%llu skipped_baseline_roots=%llu skipped_baseline_pixels=%llu full_copy_replacements=%llu retired_copy_operations=%llu", static_cast<unsigned long long>(retiredOperations), static_cast<unsigned long long>(retiredCommands), static_cast<unsigned long long>(retiredBytes), static_cast<unsigned long long>(skippedBaselineRoots), static_cast<unsigned long long>(skippedBaselinePixels), static_cast<unsigned long long>(fullCopyReplacements), static_cast<unsigned long long>(retiredCopyOperations));
 			retiredOperations = retiredCommands = retiredBytes = skippedBaselineRoots = skippedBaselinePixels = 0;
 			fullCopyReplacements = retiredCopyOperations = 0;
 
 			LARGE_INTEGER frequency{ };
 			const double milliseconds = QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 ? 1000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
 			const auto& async = asyncProfile;
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_async_summary", "revision=33 polls=%llu not_ready=%llu map_retries=%llu queries_created=%llu queries_reused=%llu copied_pixels=%llu poll_ms=%.3f queue_ms=%.3f map_ms=%.3f publish_ms=%.3f release_ms=%.3f", static_cast<unsigned long long>(async.polls), static_cast<unsigned long long>(async.notReady), static_cast<unsigned long long>(async.mapRetries), static_cast<unsigned long long>(async.queriesCreated), static_cast<unsigned long long>(async.queriesReused), static_cast<unsigned long long>(async.copiedPixels), static_cast<double>(async.pollTicks) * milliseconds, static_cast<double>(async.queueTicks) * milliseconds, static_cast<double>(async.mapTicks) * milliseconds, static_cast<double>(async.publishTicks) * milliseconds, static_cast<double>(async.releaseTicks) * milliseconds);
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_async_summary", "revision=35 polls=%llu not_ready=%llu map_retries=%llu queries_created=%llu queries_reused=%llu copied_pixels=%llu poll_ms=%.3f queue_ms=%.3f map_ms=%.3f publish_ms=%.3f release_ms=%.3f", static_cast<unsigned long long>(async.polls), static_cast<unsigned long long>(async.notReady), static_cast<unsigned long long>(async.mapRetries), static_cast<unsigned long long>(async.queriesCreated), static_cast<unsigned long long>(async.queriesReused), static_cast<unsigned long long>(async.copiedPixels), static_cast<double>(async.pollTicks) * milliseconds, static_cast<double>(async.queueTicks) * milliseconds, static_cast<double>(async.mapTicks) * milliseconds, static_cast<double>(async.publishTicks) * milliseconds, static_cast<double>(async.releaseTicks) * milliseconds);
 			asyncProfile = { };
 
 			const auto& pressure = journalPressure;
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_journal_pressure_summary", "revision=33 peak_commands=%zu peak_bytes=%zu command_trips=%llu byte_trips=%llu presentation_queues=%llu mid_frame_queues=%llu drains=%llu completed_drains=%llu blocking_maps=%llu sync_fallbacks=%llu drain_ms=%.3f", pressure.peakCommands, pressure.peakBytes, static_cast<unsigned long long>(pressure.commandTrips), static_cast<unsigned long long>(pressure.byteTrips), static_cast<unsigned long long>(pressure.presentationQueues), static_cast<unsigned long long>(pressure.midFrameQueues), static_cast<unsigned long long>(pressure.drains), static_cast<unsigned long long>(pressure.completedDrains), static_cast<unsigned long long>(pressure.blockingMaps), static_cast<unsigned long long>(pressure.syncFallbacks), static_cast<double>(pressure.drainTicks) * milliseconds);
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_journal_pressure_summary", "revision=35 peak_commands=%zu peak_bytes=%zu command_trips=%llu byte_trips=%llu presentation_queues=%llu mid_frame_queues=%llu drains=%llu completed_drains=%llu blocking_maps=%llu sync_fallbacks=%llu drain_ms=%.3f", pressure.peakCommands, pressure.peakBytes, static_cast<unsigned long long>(pressure.commandTrips), static_cast<unsigned long long>(pressure.byteTrips), static_cast<unsigned long long>(pressure.presentationQueues), static_cast<unsigned long long>(pressure.midFrameQueues), static_cast<unsigned long long>(pressure.drains), static_cast<unsigned long long>(pressure.completedDrains), static_cast<unsigned long long>(pressure.blockingMaps), static_cast<unsigned long long>(pressure.syncFallbacks), static_cast<double>(pressure.drainTicks) * milliseconds);
 			journalPressure = { };
 
 			static constexpr const char* roles[] = { "other", "main_world", "world_composition", "hud", "hud_scratch", "frame_capture", "static_terrain", "zoom_drawing" };
@@ -1209,26 +1216,27 @@ void CS(uint3 id : SV_DispatchThreadID) {
 				const auto& rootProfile = asyncRoots[i];
 
 				if (rootProfile.stagedPixels != 0 || rootProfile.elidedPixels != 0 || rootProfile.skippedPixels != 0 || rootProfile.readbackPixels != 0 || rootProfile.reusedCpuPixels != 0)
-					Logging::Event(Logging::ECategory::Renderer, "bitmap_async_root_summary", "revision=33 role=%s staged_pixels=%llu elided_pixels=%llu skipped_pixels=%llu readback_pixels=%llu cpu_reused_pixels=%llu redirected_pixels=%llu copy_ms=%.3f unmap_ms=%.3f", roles[i], static_cast<unsigned long long>(rootProfile.stagedPixels), static_cast<unsigned long long>(rootProfile.elidedPixels), static_cast<unsigned long long>(rootProfile.skippedPixels), static_cast<unsigned long long>(rootProfile.readbackPixels), static_cast<unsigned long long>(rootProfile.reusedCpuPixels), static_cast<unsigned long long>(rootProfile.redirectedPixels), static_cast<double>(rootProfile.copyTicks) * milliseconds, static_cast<double>(rootProfile.unmapTicks) * milliseconds);
+					Logging::Event(Logging::ECategory::Renderer, "bitmap_async_root_summary", "revision=35 role=%s staged_pixels=%llu elided_pixels=%llu skipped_pixels=%llu readback_pixels=%llu cpu_reused_pixels=%llu redirected_pixels=%llu copy_ms=%.3f unmap_ms=%.3f", roles[i], static_cast<unsigned long long>(rootProfile.stagedPixels), static_cast<unsigned long long>(rootProfile.elidedPixels), static_cast<unsigned long long>(rootProfile.skippedPixels), static_cast<unsigned long long>(rootProfile.readbackPixels), static_cast<unsigned long long>(rootProfile.reusedCpuPixels), static_cast<unsigned long long>(rootProfile.redirectedPixels), static_cast<double>(rootProfile.copyTicks) * milliseconds, static_cast<double>(rootProfile.unmapTicks) * milliseconds);
 			}
 
 			asyncRoots = { };
 
 			const auto& sparse = sparseProfile;
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_sparse_readback_summary", "revision=33 snapshots=%llu regions=%llu bounding_pixels=%llu staged_pixels=%llu avoided_pixels=%llu capacity_fallbacks=%llu published_snapshots=%llu compared_snapshots=%llu", static_cast<unsigned long long>(sparse.snapshots), static_cast<unsigned long long>(sparse.regions), static_cast<unsigned long long>(sparse.boundsPixels), static_cast<unsigned long long>(sparse.stagedPixels), static_cast<unsigned long long>(sparse.boundsPixels - sparse.stagedPixels), static_cast<unsigned long long>(sparse.overflows), static_cast<unsigned long long>(sparse.published), static_cast<unsigned long long>(sparse.verified));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_sparse_readback_summary", "revision=35 snapshots=%llu regions=%llu bounding_pixels=%llu staged_pixels=%llu avoided_pixels=%llu capacity_fallbacks=%llu published_snapshots=%llu compared_snapshots=%llu", static_cast<unsigned long long>(sparse.snapshots), static_cast<unsigned long long>(sparse.regions), static_cast<unsigned long long>(sparse.boundsPixels), static_cast<unsigned long long>(sparse.stagedPixels), static_cast<unsigned long long>(sparse.boundsPixels - sparse.stagedPixels), static_cast<unsigned long long>(sparse.overflows), static_cast<unsigned long long>(sparse.published), static_cast<unsigned long long>(sparse.verified));
 			sparseProfile = { };
 
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_wrapped_copy_summary", "revision=33 groups=%llu regions=%llu zoom_groups=%llu", static_cast<unsigned long long>(wrappedCopyGroups), static_cast<unsigned long long>(wrappedCopyRegions), static_cast<unsigned long long>(zoomCopyGroups));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_wrapped_copy_summary", "revision=35 groups=%llu regions=%llu zoom_groups=%llu", static_cast<unsigned long long>(wrappedCopyGroups), static_cast<unsigned long long>(wrappedCopyRegions), static_cast<unsigned long long>(zoomCopyGroups));
 			wrappedCopyGroups = wrappedCopyRegions = zoomCopyGroups = 0;
 
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_surface_budget_summary", "revision=33 limit_bytes=%zu resident_bytes=%zu peak_resident_bytes=%zu pressure_events=%llu budget_checkpoints=%llu clean_evictions=%llu synced_evictions=%llu oversized_requests=%llu", surfaceLimit, surfaceBytes, peakSurfaceBytes, static_cast<unsigned long long>(budgetPressure), static_cast<unsigned long long>(budgetCheckpoints), static_cast<unsigned long long>(cleanEvictions), static_cast<unsigned long long>(syncedEvictions), static_cast<unsigned long long>(oversizedRequests));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_surface_budget_summary", "revision=35 limit_bytes=%zu resident_bytes=%zu peak_resident_bytes=%zu pressure_events=%llu budget_checkpoints=%llu clean_evictions=%llu synced_evictions=%llu oversized_requests=%llu", surfaceLimit, surfaceBytes, peakSurfaceBytes, static_cast<unsigned long long>(budgetPressure), static_cast<unsigned long long>(budgetCheckpoints), static_cast<unsigned long long>(cleanEvictions), static_cast<unsigned long long>(syncedEvictions), static_cast<unsigned long long>(oversizedRequests));
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_video_memory_summary", "revision=35 budget_bytes=%llu usage_bytes=%llu adaptive_limit_bytes=%zu", static_cast<unsigned long long>(videoMemory.Budget), static_cast<unsigned long long>(videoMemory.CurrentUsage), adaptiveSurfaceLimit);
 			peakSurfaceBytes = surfaceBytes;
 			budgetPressure = budgetCheckpoints = cleanEvictions = syncedEvictions = oversizedRequests = 0;
 
 			for (auto& reason : reasons)
 			{
 				if (reason.count != 0)
-					Logging::Event(Logging::ECategory::Renderer, "bitmap_checkpoint_summary", "revision=33 reason=%s checkpoints=%llu collect_ms=%llu max_collect_ms=%llu slow_passes=%llu", reason.name, static_cast<unsigned long long>(reason.count), static_cast<unsigned long long>(reason.collectMilliseconds), static_cast<unsigned long long>(reason.maxCollectMilliseconds), static_cast<unsigned long long>(reason.slowPasses));
+					Logging::Event(Logging::ECategory::Renderer, "bitmap_checkpoint_summary", "revision=35 reason=%s checkpoints=%llu collect_ms=%llu max_collect_ms=%llu slow_passes=%llu", reason.name, static_cast<unsigned long long>(reason.count), static_cast<unsigned long long>(reason.collectMilliseconds), static_cast<unsigned long long>(reason.maxCollectMilliseconds), static_cast<unsigned long long>(reason.slowPasses));
 
 				reason.count = reason.collectMilliseconds = reason.maxCollectMilliseconds = reason.slowPasses = 0;
 			}
@@ -1250,6 +1258,31 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			const auto bytes = static_cast<std::uint64_t>(display->GetWidth()) * display->GetHeight() * sizeof(UINT) * 14u;
 
 			return static_cast<std::size_t>((std::clamp<std::uint64_t>)(bytes, MinimumSurfaceLimit, MaximumSurfaceLimit));
+		}
+
+		void SampleVideoMemoryBudget()
+		{
+			if (videoMemoryAdapter == nullptr)
+				return;
+
+			const auto now = GetTickCount64();
+
+			if (now < nextVideoMemorySample)
+			{
+
+				return;
+			}
+
+			nextVideoMemorySample = now + VideoMemorySampleMilliseconds;
+
+			if (FAILED(videoMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &videoMemory)))
+				videoMemory = { };
+
+			const auto budget = videoMemory.Budget;
+			const auto usage = videoMemory.CurrentUsage;
+			// Use only half the available space for growth. Give it back when the budget is exceeded.
+			const auto available = budget >= usage ? surfaceBytes + (budget - usage) / 2 : surfaceBytes - (std::min<std::uint64_t>)(surfaceBytes, usage - budget);
+			adaptiveSurfaceLimit = static_cast<std::size_t>((std::min)({ MaximumAdaptiveSurfaceLimit, budget / 4, available }));
 		}
 
 		std::uint64_t EvictCleanSurfaces(std::size_t remaining, const CBitmap* keepFirst, const CBitmap* keepSecond)
@@ -1294,7 +1327,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			};
 			const auto firstBytes = bytes(first.root);
 			const auto secondBytes = second != nullptr && second->root != first.root ? bytes(second->root) : 0;
-			surfaceLimit = DisplaySurfaceLimit();
+			surfaceLimit = (std::max)(DisplaySurfaceLimit(), adaptiveSurfaceLimit);
 
 			if (firstBytes > surfaceLimit || secondBytes > surfaceLimit - firstBytes)
 			{
@@ -1406,6 +1439,17 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0)
 		{
+			if constexpr (sizeof(void*) == 8)
+			{
+				ComPtr<IDXGIDevice> dxgiDevice;
+				ComPtr<IDXGIAdapter> adapter;
+
+				if (SUCCEEDED(mState->device.As(&dxgiDevice)) && SUCCEEDED(dxgiDevice->GetAdapter(&adapter)))
+					adapter.As(&mState->videoMemoryAdapter);
+
+				mState->SampleVideoMemoryBudget();
+			}
+
 			mState->InitializeHalfSize();
 			mState->InitializeTile();
 			mState->InitializeHudComposite();
@@ -1453,6 +1497,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 	void CBitmapRenderer::BeginPass()
 	{
 		mState->fieldWait = 0;
+		mState->SampleVideoMemoryBudget();
 	}
 
 	void CBitmapRenderer::Recover(const char* reason)
@@ -1468,7 +1513,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		mState->usable = false;
 		++mState->recoveries;
-		Logging::Event(Logging::ECategory::Renderer, "bitmap_software_recovery", "revision=33 reason=%s; original software journal replayed", reason);
+		Logging::Event(Logging::ECategory::Renderer, "bitmap_software_recovery", "revision=35 reason=%s; original software journal replayed", reason);
 	}
 
 	bool CBitmapRenderer::Prepare(CBitmap* bitmap, SBitmapTarget& target, bool allowSpecialTarget)
@@ -2488,7 +2533,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (mState->slowReportAt == 0 || now - mState->slowReportAt >= 1000)
 			{
 				mState->slowReportAt = now;
-				Logging::Event(Logging::ECategory::Renderer, "bitmap_checkpoint_slow", "revision=33 checkpoint_ms=%llu pass_checkpoint_ms=%llu reason=%s", static_cast<unsigned long long>(wait), static_cast<unsigned long long>(mState->fieldWait), reason);
+				Logging::Event(Logging::ECategory::Renderer, "bitmap_checkpoint_slow", "revision=35 checkpoint_ms=%llu pass_checkpoint_ms=%llu reason=%s", static_cast<unsigned long long>(wait), static_cast<unsigned long long>(mState->fieldWait), reason);
 			}
 		}
 

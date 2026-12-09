@@ -74,7 +74,7 @@ RWTexture2D<uint> target : register(u0);
 cbuffer Frame : register(b0) {
     int4 dirty;
     uint4 tiles; // tile origin X/Y, column count, bitmap height
-    int4 origin; // root texture offset XY, span range base Z
+    int4 origin; // root texture offset XY, span range base Z, optional column bounds base + 1 in W
 };
 uint scale(uint color, uint factor) {
     uint half = factor >> 1;
@@ -202,6 +202,10 @@ uint compose(uint old, int2 position, DrawCommand command) {
 void CS(uint3 id : SV_DispatchThreadID) {
     if (id.x >= (uint)dirty.z || id.y >= (uint)dirty.w) return;
     int2 position = dirty.xy + int2(id.xy);
+    if (origin.w != 0) {
+        uint2 rows = ranges[(uint)origin.w - 1 + (uint)position.x / 32 - tiles.x];
+        if ((uint)position.y >= rows.x && (uint)position.y < rows.y) return;
+    }
     uint tile = ((uint)position.y / 32 - tiles.y) * tiles.z + (uint)position.x / 32 - tiles.x;
     uint2 range = ranges[(uint)origin.z + tile];
     if (range.y == 0) return;
@@ -220,11 +224,15 @@ void CS(uint3 id : SV_DispatchThreadID) {
 void CSColumns(uint3 id : SV_DispatchThreadID) {
     if (id.x >= (uint)dirty.z) return;
     int x = dirty.x + (int)id.x;
-    uint2 range = ranges[(uint)origin.z + (uint)x / 32 - tiles.x];
+    uint column = (uint)x / 32 - tiles.x;
+    int2 rows = dirty.yy + int2(0, dirty.w);
+    if (origin.w != 0) rows = int2(ranges[(uint)origin.w - 1 + column]);
+    if (rows.x >= rows.y) return;
+    uint2 range = ranges[(uint)origin.z + column];
     for (uint i = 0; i < range.y; ++i) {
         DrawCommand command = commands[indices[range.x + i]];
         if (x < command.clipped.x || x >= command.clipped.x + command.clipped.z) continue;
-        for (int y = command.clipped.y; y < command.clipped.y + command.clipped.w; ++y) {
+        for (int y = max(command.clipped.y, rows.x); y < min(command.clipped.y + command.clipped.w, rows.y); ++y) {
             int2 position = int2(x, y);
             if (command.options.x == 8) {
                 int2 source = position - command.placed.xy;
@@ -293,6 +301,22 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			std::uint64_t generation = 0;
 			std::uint32_t offset = 0;
 			std::size_t bytes;
+			UINT maximumMatrixOffset = 256;
+
+			UINT MatrixOffset()
+			{
+				if (maximumMatrixOffset == 256)
+				{
+					maximumMatrixOffset = 0;
+
+					for (const auto& pixel : pixels)
+					{
+						maximumMatrixOffset = (std::max)(maximumMatrixOffset, pixel.value & 255u);
+					}
+				}
+
+				return maximumMatrixOffset;
+			}
 
 			std::size_t ReplayBytes() const
 			{
@@ -355,14 +379,14 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			static constexpr std::size_t RetainedLimit = 16u * 1024u * 1024u;
 			std::vector<SDrawSpan> spans;
 			std::vector<UINT> counts, indices, colors;
-			std::vector<std::array<UINT, 2>> ranges;
+			std::vector<std::array<UINT, 2>> ranges, columnBounds;
 			std::vector<SConstants> draws;
 			std::vector<const SPalette*> paletteSlots;
 
 			std::size_t RetainedBytes() const
 			{
 
-				return spans.capacity() * sizeof(SDrawSpan) + (counts.capacity() + indices.capacity() + colors.capacity()) * sizeof(UINT) + ranges.capacity() * sizeof(ranges[0]) + draws.capacity() * sizeof(SConstants) + paletteSlots.capacity() * sizeof(const SPalette*);
+				return spans.capacity() * sizeof(SDrawSpan) + (counts.capacity() + indices.capacity() + colors.capacity()) * sizeof(UINT) + (ranges.capacity() + columnBounds.capacity()) * sizeof(ranges[0]) + draws.capacity() * sizeof(SConstants) + paletteSlots.capacity() * sizeof(const SPalette*);
 			}
 		};
 
@@ -386,12 +410,14 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			std::size_t capacity = 0, used = 0;
 			std::uint64_t generation = 1;
 			std::uint64_t uploads = 0, uploadBytes = 0, resets = 0;
+			std::uint64_t growthCopies = 0, growthCopyBytes = 0;
 		};
 
 		struct SSnapshotSource
 		{
 			ComPtr<ID3D11Buffer> buffer;
 			std::shared_ptr<SImage> baseline;
+			std::shared_ptr<SImage> previous;
 			std::size_t bytes = 0;
 		};
 
@@ -477,11 +503,13 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		std::uint64_t sharedImageReuses = 0;
 		std::uint64_t snapshotSourceCreates = 0, snapshotSourceEvictions = 0, snapshotFullUploads = 0, snapshotDeltaUploads = 0;
 		std::uint64_t snapshotSourceReuses = 0, snapshotSourceCopies = 0, snapshotUpdateCalls = 0, snapshotUploadBytesSaved = 0;
+		std::uint64_t snapshotSlotReuses = 0, snapshotSlotBytes = 0;
 		std::array<std::uint64_t, 4> hudLimits{ };
 		std::uint64_t noopShadows = 0;
 		std::uint64_t noopMatrices = 0, matrixCommands = 0, columnBatches = 0, remaps = 0;
 		std::uint64_t drawAreaCommands = 0;
 		std::uint64_t mixedBatches = 0, pixelDispatches = 0, matrixDispatches = 0, parallelCommands = 0, legacyMatrixBatches = 0;
+		std::uint64_t splitColumnBatches = 0, independentColumnPixels = 0;
 		std::uint64_t darkenCommands = 0;
 		std::uint64_t hudBatches = 0, mixedViewHudBatches = 0, groupedHudCommands = 0;
 		unsigned shadeFallbackSamples = 0;
@@ -601,7 +629,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 				sample.pending = false;
 			}
 
-			Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_profile_unavailable", "revision=33 operation=%s HRESULT=0x%08X; timing disabled", operation, static_cast<unsigned>(result));
+			Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_profile_unavailable", "revision=35 operation=%s HRESULT=0x%08X; timing disabled", operation, static_cast<unsigned>(result));
 		}
 
 		void PollGpuSamples()
@@ -765,7 +793,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 						total += times[i];
 					}
 
-					Logging::Event(Logging::ECategory::Renderer, "sprite_host_phase_summary", "revision=33 target=%s kernel=%s batches=%llu failed_batches=%llu total_ms=%.3f max_batch_ms=%.3f profiler_poll_ms=%.3f initialize_ms=%.3f target_ms=%.3f images_ms=%.3f build_ms=%.3f inputs_ms=%.3f replay_pack_ms=%.3f journal_ms=%.3f dispatch_host_ms=%.3f checkpoint_ms=%.3f cleanup_ms=%.3f", target, kernel, static_cast<unsigned long long>(cpu.batches), static_cast<unsigned long long>(cpu.failedBatches), total, static_cast<double>(cpu.maximumTicks) * factor, times[0], times[1], times[2], times[3], times[4], times[5], times[6], times[7], times[8], times[9], times[10]);
+					Logging::Event(Logging::ECategory::Renderer, "sprite_host_phase_summary", "revision=35 target=%s kernel=%s batches=%llu failed_batches=%llu total_ms=%.3f max_batch_ms=%.3f profiler_poll_ms=%.3f initialize_ms=%.3f target_ms=%.3f images_ms=%.3f build_ms=%.3f inputs_ms=%.3f replay_pack_ms=%.3f journal_ms=%.3f dispatch_host_ms=%.3f checkpoint_ms=%.3f cleanup_ms=%.3f", target, kernel, static_cast<unsigned long long>(cpu.batches), static_cast<unsigned long long>(cpu.failedBatches), total, static_cast<double>(cpu.maximumTicks) * factor, times[0], times[1], times[2], times[3], times[4], times[5], times[6], times[7], times[8], times[9], times[10]);
 					cpu = { };
 				}
 
@@ -773,7 +801,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 				if (gpu.samples != 0)
 				{
-					Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_timing_summary", "revision=33 scope=compute_dispatch target=%s kernel=%s samples=%llu commands=%llu pixels=%llu sum_ms=%.6f avg_ms=%.6f max_ms=%.6f", target, (group & 1) != 0 ? "columns" : "pixels", static_cast<unsigned long long>(gpu.samples), static_cast<unsigned long long>(gpu.commands), static_cast<unsigned long long>(gpu.pixels), gpu.milliseconds, gpu.milliseconds / static_cast<double>(gpu.samples), gpu.maximumMilliseconds);
+					Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_timing_summary", "revision=35 scope=compute_dispatch target=%s kernel=%s samples=%llu commands=%llu pixels=%llu sum_ms=%.6f avg_ms=%.6f max_ms=%.6f", target, (group & 1) != 0 ? "columns" : "pixels", static_cast<unsigned long long>(gpu.samples), static_cast<unsigned long long>(gpu.commands), static_cast<unsigned long long>(gpu.pixels), gpu.milliseconds, gpu.milliseconds / static_cast<double>(gpu.samples), gpu.maximumMilliseconds);
 					gpu = { };
 				}
 			}
@@ -783,7 +811,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 				                                   return sample.pending;
 			                                   });
-			Logging::Event(Logging::ECategory::Renderer, "sprite_profile_status", "revision=33 cpu_available=%u gpu_available=%u qpc_frequency=%llu gpu_interval_per_class=16 gpu_slots=8 requested=%llu queued=%llu skipped=%llu dropped=%llu query_errors=%llu pending=%llu cpu_clock_errors=%llu", static_cast<unsigned>(cpuProfileAvailable), static_cast<unsigned>(gpuProfileAvailable), static_cast<unsigned long long>(profileFrequency), static_cast<unsigned long long>(gpuRequests), static_cast<unsigned long long>(gpuQueued), static_cast<unsigned long long>(gpuSkipped), static_cast<unsigned long long>(gpuDropped), static_cast<unsigned long long>(gpuFailures), static_cast<unsigned long long>(pending), static_cast<unsigned long long>(cpuClockFailures));
+			Logging::Event(Logging::ECategory::Renderer, "sprite_profile_status", "revision=35 cpu_available=%u gpu_available=%u qpc_frequency=%llu gpu_interval_per_class=16 gpu_slots=8 requested=%llu queued=%llu skipped=%llu dropped=%llu query_errors=%llu pending=%llu cpu_clock_errors=%llu", static_cast<unsigned>(cpuProfileAvailable), static_cast<unsigned>(gpuProfileAvailable), static_cast<unsigned long long>(profileFrequency), static_cast<unsigned long long>(gpuRequests), static_cast<unsigned long long>(gpuQueued), static_cast<unsigned long long>(gpuSkipped), static_cast<unsigned long long>(gpuDropped), static_cast<unsigned long long>(gpuFailures), static_cast<unsigned long long>(pending), static_cast<unsigned long long>(cpuClockFailures));
 			gpuRequests = gpuQueued = gpuSkipped = gpuDropped = gpuFailures = cpuClockFailures = 0;
 		}
 
@@ -1258,7 +1286,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			if (!Check(device->CreateBuffer(&description, nullptr, &constants), "constants") || !Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "shader") || !Check(device->CreateComputeShader(columnCode->GetBufferPointer(), columnCode->GetBufferSize(), nullptr, &columnShader), "column_shader"))
 				return false;
 
-			Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_ready", "revision=33; resident root surfaces, ordered copies and palette remaps; checkpoint only for CPU access or verification");
+			Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_ready", "revision=35; resident root surfaces, ordered copies and palette remaps; checkpoint only for CPU access or verification");
 
 			return true;
 		}
@@ -1551,6 +1579,10 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			// the immediate context orders this copy before an update for the next version.
 			const D3D11_BOX area{ 0, 0, 0, static_cast<UINT>(image->bytes), 1, 1 };
 			context->CopySubresourceRegion(pool.buffer.Get(), 0, static_cast<UINT>(pool.used), 0, 0, source.buffer.Get(), 0, &area);
+
+			if (source.baseline != image)
+				source.previous = std::move(source.baseline);
+
 			source.baseline = image;
 			++snapshotSourceCopies;
 			snapshotUploadBytesSaved += image->bytes - uploadedBytes;
@@ -1558,10 +1590,33 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			return true;
 		}
 
+		bool ReuseSnapshotSlot(SImage& image, const SImagePool& pool)
+		{
+			auto found = snapshotSources.find(image.uploadKey);
+
+			if (found == snapshotSources.end() || found->second.bytes != image.bytes)
+				return false;
+
+			for (const auto* resident : { found->second.baseline.get(), found->second.previous.get() })
+			{
+				if (resident == nullptr || resident->generation != pool.generation || std::memcmp(resident->pixels.data(), image.pixels.data(), image.bytes) != 0)
+					continue;
+
+				// Slot contents stay immutable until the whole pool advances to a new generation.
+				image.offset = resident->offset;
+				image.generation = resident->generation;
+
+				return true;
+			}
+
+			return false;
+		}
+
 		bool PrepareImagePool()
 		{
 			std::array<std::unordered_set<SImage*>, 2> unique;
 			std::array<std::size_t, 2> required{ }, missing{ };
+			std::uint64_t reusedSnapshots = 0, reusedSnapshotBytes = 0;
 
 			for (const auto& command : commands)
 			{
@@ -1576,6 +1631,12 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 					continue;
 
 				required[poolIndex] += image->bytes;
+
+				if (poolIndex == 1 && image->uploadKey != nullptr && image->generation != imagePools[poolIndex].generation && ReuseSnapshotSlot(*image, imagePools[poolIndex]))
+				{
+					++reusedSnapshots;
+					reusedSnapshotBytes += image->bytes;
+				}
 
 				if (image->generation != imagePools[poolIndex].generation)
 					missing[poolIndex] += image->bytes;
@@ -1603,6 +1664,8 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 						capacity *= 2;
 					}
 
+					const bool preserve = poolIndex == 0 && pool.buffer != nullptr && pool.used + missing[poolIndex] <= capacity;
+
 					if (pool.buffer == nullptr || capacity != pool.capacity)
 					{
 						ComPtr<ID3D11Buffer> buffer;
@@ -1624,15 +1687,29 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 						if (!Check(device->CreateShaderResourceView(buffer.Get(), &view, &image), "image_pool_view"))
 							return false;
 
+						if (preserve && pool.used != 0)
+						{
+							const D3D11_BOX area{ 0, 0, 0, static_cast<UINT>(pool.used), 1, 1 };
+							context->CopySubresourceRegion(buffer.Get(), 0, 0, 0, 0, pool.buffer.Get(), 0, &area);
+							++pool.growthCopies;
+							pool.growthCopyBytes += pool.used;
+						}
+
 						pool.buffer = std::move(buffer);
 						pool.view = std::move(image);
 						pool.capacity = capacity;
 					}
 
-					pool.used = 0;
-					++pool.generation;
-					++pool.resets;
-					++poolResets;
+					if (!preserve)
+					{
+						pool.used = 0;
+						++pool.generation;
+						++pool.resets;
+						++poolResets;
+
+						if (poolIndex == 1)
+							reusedSnapshots = reusedSnapshotBytes = 0;
+					}
 				}
 
 				// Preserve version order when one source changes several times in the same batch.
@@ -1670,6 +1747,9 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 					uploadBytes += uploadedBytes;
 				}
 			}
+
+			snapshotSlotReuses += reusedSnapshots;
+			snapshotSlotBytes += reusedSnapshotBytes;
 
 			return true;
 		}
@@ -1778,6 +1858,64 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 				first = end;
 			}
 
+			auto& columnBounds = build.columnBounds;
+			bool splitColumns = false;
+			std::uint64_t independentPixels = 0;
+
+			if (legacyColumns)
+			{
+				const auto& columns = spans.front();
+				const auto bottom = static_cast<UINT>(dirty.y + dirty.height);
+				columnBounds.assign(columns.columns, { bottom, static_cast<UINT>(dirty.y) });
+				std::uint64_t projectedReferences = 0;
+
+				for (const auto& command : commands)
+				{
+					const auto rect = dispatchArea(command.clipped, command.view);
+					const auto first = static_cast<UINT>(rect.x / 32) - columns.tileX;
+					const auto last = static_cast<UINT>((rect.x + rect.width - 1) / 32) - columns.tileX;
+					const auto width = last - first + 1;
+					projectedReferences += width;
+
+					if (command.mode == ESpriteMode::EffectMatrix)
+					{
+						// Matrix pixels read the same column at a nonnegative byte offset in Y.
+						const auto end = (std::min)(bottom, static_cast<UINT>(rect.y + rect.height) + command.image->MatrixOffset());
+
+						for (auto x = first; x <= last; ++x)
+						{
+							columnBounds[x][0] = (std::min)(columnBounds[x][0], static_cast<UINT>(rect.y));
+							columnBounds[x][1] = (std::max)(columnBounds[x][1], end);
+						}
+					}
+					else
+					{
+						projectedReferences += static_cast<std::uint64_t>(width) * ((rect.y + rect.height - 1) / 32 - rect.y / 32 + 1);
+					}
+				}
+
+				for (UINT x = 0; x < columns.columns; ++x)
+				{
+					const auto& rows = columnBounds[x];
+					const auto left = static_cast<int>((columns.tileX + x) * 32);
+					const auto width = (std::min)(dirty.x + dirty.width, left + 32) - (std::max)(dirty.x, left);
+					const auto dependentRows = rows[1] > rows[0] ? rows[1] - rows[0] : 0u;
+					independentPixels += static_cast<std::uint64_t>(width) * (dirty.height - dependentRows);
+				}
+
+				const auto pixelRanges = static_cast<std::size_t>(columns.columns) * ((bottom - 1) / 32 - columns.tileY + 1);
+
+				if (independentPixels * 4 >= static_cast<std::uint64_t>(dirty.width) * dirty.height && projectedReferences <= 8388608 && rangeElements + pixelRanges + columnBounds.size() <= 8388608)
+				{
+					auto pixels = columns;
+					pixels.columnMode = false;
+					pixels.rangeBase = static_cast<UINT>(rangeElements);
+					spans.push_back(pixels);
+					rangeElements += pixelRanges;
+					splitColumns = true;
+				}
+			}
+
 			auto& counts = build.counts;
 			counts.assign(rangeElements, 0);
 			const auto visitTiles = [&](const SDrawSpan& span, const SRectangle& rectangle, const auto& visit)
@@ -1793,6 +1931,17 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 					for (UINT x = firstX; x <= lastX; ++x)
 					{
+						if (splitColumns)
+						{
+							const auto& rows = columnBounds[x];
+							const auto top = static_cast<UINT>(rectangle.y);
+							const auto bottom = static_cast<UINT>(rectangle.y + rectangle.height);
+							const auto outside = span.columnMode ? rows[0] >= rows[1] || top >= rows[1] || bottom <= rows[0] : (std::max)(top, y * 32) >= rows[0] && (std::min)(bottom, (y + 1) * 32) <= rows[1];
+
+							if (outside)
+								continue;
+						}
+
 						visit(base + x);
 					}
 				}
@@ -1803,6 +1952,9 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			{
 				for (std::size_t i = span.first; i < span.end; ++i)
 				{
+					if (splitColumns && !span.columnMode && commands[i].mode == ESpriteMode::EffectMatrix)
+						continue;
+
 					visitTiles(span, dispatchArea(commands[i].clipped, commands[i].view), [&](UINT tile)
 					           {
 						           ++counts[tile];
@@ -1816,8 +1968,14 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 			auto& ranges = build.ranges;
 
-			if (ranges.size() < rangeElements)
-				ranges.resize(rangeElements);
+			const auto boundsBase = splitColumns ? static_cast<int>(rangeElements + 1) : 0;
+			const auto inputRangeElements = rangeElements + (splitColumns ? columnBounds.size() : 0);
+
+			if (ranges.size() < inputRangeElements)
+				ranges.resize(inputRangeElements);
+
+			if (splitColumns)
+				std::copy(columnBounds.begin(), columnBounds.end(), ranges.begin() + rangeElements);
 
 			UINT offset = 0;
 
@@ -1856,10 +2014,15 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 					++spanIndex;
 				}
 
-				visitTiles(spans[spanIndex], clipped, [&](UINT tile)
-				           {
-					           indices[counts[tile]++] = draw;
-				           });
+				const auto addIndex = [&](UINT tile)
+				{
+					indices[counts[tile]++] = draw;
+				};
+				visitTiles(spans[spanIndex], clipped, addIndex);
+
+				if (splitColumns && command.mode != ESpriteMode::EffectMatrix)
+					visitTiles(spans.back(), clipped, addIndex);
+
 				UINT colorOffset = 0;
 
 				if (command.palette != nullptr)
@@ -1940,7 +2103,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 			phases.Next(EPhase::Inputs);
 
-			if (!UpdateInput(inputs[0], colors.data(), static_cast<UINT>(colors.size() * sizeof(UINT)), sizeof(UINT), false) || !UpdateInput(inputs[1], draws.data(), static_cast<UINT>(draws.size() * sizeof(SConstants)), sizeof(SConstants), true) || !UpdateInput(inputs[2], ranges.data(), static_cast<UINT>(rangeElements * sizeof(ranges[0])), sizeof(ranges[0]), true) || !UpdateInput(inputs[3], indices.data(), static_cast<UINT>(references * sizeof(UINT)), sizeof(UINT), false))
+			if (!UpdateInput(inputs[0], colors.data(), static_cast<UINT>(colors.size() * sizeof(UINT)), sizeof(UINT), false) || !UpdateInput(inputs[1], draws.data(), static_cast<UINT>(draws.size() * sizeof(SConstants)), sizeof(SConstants), true) || !UpdateInput(inputs[2], ranges.data(), static_cast<UINT>(inputRangeElements * sizeof(ranges[0])), sizeof(ranges[0]), true) || !UpdateInput(inputs[3], indices.data(), static_cast<UINT>(references * sizeof(UINT)), sizeof(UINT), false))
 				return false;
 
 			phases.Next(EPhase::Replay);
@@ -2000,7 +2163,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 			for (const auto& span : spans)
 			{
-				const SFrame frame{ span.dirty, { span.tileX, span.tileY, span.columns, static_cast<UINT>(target.view.height) }, { target.view.x, target.view.y, static_cast<int>(span.rangeBase), 0 } };
+				const SFrame frame{ span.dirty, { span.tileX, span.tileY, span.columns, static_cast<UINT>(target.view.height) }, { target.view.x, target.view.y, static_cast<int>(span.rangeBase), boundsBase } };
 				context->CSSetShader(span.columnMode ? columnShader.Get() : shader.Get(), nullptr, 0);
 				context->UpdateSubresource(constants.Get(), 0, nullptr, &frame, 0, 0);
 				auto* gpuSample = BeginGpuSample(span.columnMode, span.dirty, span.end - span.first);
@@ -2014,14 +2177,16 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 				{
 					context->Dispatch((span.dirty.width + 7) / 8, (span.dirty.height + 7) / 8, 1);
 					++pixelDispatches;
-					parallelCommands += columnMode ? span.end - span.first : 0;
+					parallelCommands += columnMode && !splitColumns ? span.end - span.first : 0;
 				}
 
 				EndGpuSample(gpuSample);
 			}
 
 			mixedBatches += columnMode && spans.size() > 1;
-			legacyMatrixBatches += legacyColumns;
+			legacyMatrixBatches += legacyColumns && !splitColumns;
+			splitColumnBatches += splitColumns;
+			independentColumnPixels += splitColumns ? independentPixels : 0;
 
 			Unbind();
 
@@ -2661,37 +2826,39 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			barrier->submitMilliseconds += finished - started;
 
 			if (mState->diagnosticBatches++ < 8 || mState->disabled)
-				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_batch", "revision=33 reason=%s commands=%zu fills=%llu matrices=%llu submit_ms=%llu success=%u disabled=%u", reason, mState->commands.size(), static_cast<unsigned long long>(fills), static_cast<unsigned long long>(matrices), static_cast<unsigned long long>(finished - started), static_cast<unsigned>(success), static_cast<unsigned>(mState->disabled));
+				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_batch", "revision=35 reason=%s commands=%zu fills=%llu matrices=%llu submit_ms=%llu success=%u disabled=%u", reason, mState->commands.size(), static_cast<unsigned long long>(fills), static_cast<unsigned long long>(matrices), static_cast<unsigned long long>(finished - started), static_cast<unsigned>(success), static_cast<unsigned>(mState->disabled));
 
 			if (finished - mState->summaryStart >= 5000)
 			{
 				mState->ReportProfiles();
-				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_summary", "revision=33 batches=%llu hud_batches=%llu hud_mixed_view_batches=%llu hud_batch_commands=%llu sprites=%llu fills=%llu matrices=%llu column_batches=%llu remaps=%llu draw_area_commands=%llu darken_commands=%llu noop_matrices=%llu queue_breaks=%llu pass_ends=%llu max_batch_commands=%llu noop_shadows=%llu sprite_uploads=%llu sprite_upload_bytes=%llu pool_resets=%llu pool_capacity_bytes=%zu pool_used_bytes=%zu cached_bytes=%zu render_submit_ms=%llu input_buffer_grows=%llu input_buffer_updates=%llu input_upload_bytes=%llu bitmap_cache_bytes=%zu", static_cast<unsigned long long>(mState->batches), static_cast<unsigned long long>(mState->hudBatches), static_cast<unsigned long long>(mState->mixedViewHudBatches), static_cast<unsigned long long>(mState->groupedHudCommands), static_cast<unsigned long long>(mState->sprites), static_cast<unsigned long long>(mState->fills), static_cast<unsigned long long>(mState->matrixCommands), static_cast<unsigned long long>(mState->columnBatches), static_cast<unsigned long long>(mState->remaps), static_cast<unsigned long long>(mState->drawAreaCommands), static_cast<unsigned long long>(mState->darkenCommands), static_cast<unsigned long long>(mState->noopMatrices), static_cast<unsigned long long>(mState->queueBreaks), static_cast<unsigned long long>(mState->passEnds), static_cast<unsigned long long>(mState->maxBatchCommands), static_cast<unsigned long long>(mState->noopShadows), static_cast<unsigned long long>(mState->uploads), static_cast<unsigned long long>(mState->uploadBytes), static_cast<unsigned long long>(mState->poolResets), mState->imagePools[0].capacity + mState->imagePools[1].capacity, mState->imagePools[0].used + mState->imagePools[1].used, mState->cacheBytes, static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(mState->inputBufferGrows), static_cast<unsigned long long>(mState->inputBufferUpdates), static_cast<unsigned long long>(mState->inputUploadBytes), mState->bitmapCacheBytes);
+				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_summary", "revision=35 batches=%llu hud_batches=%llu hud_mixed_view_batches=%llu hud_batch_commands=%llu sprites=%llu fills=%llu matrices=%llu column_batches=%llu remaps=%llu draw_area_commands=%llu darken_commands=%llu noop_matrices=%llu queue_breaks=%llu pass_ends=%llu max_batch_commands=%llu noop_shadows=%llu sprite_uploads=%llu sprite_upload_bytes=%llu pool_resets=%llu pool_capacity_bytes=%zu pool_used_bytes=%zu cached_bytes=%zu render_submit_ms=%llu input_buffer_grows=%llu input_buffer_updates=%llu input_upload_bytes=%llu bitmap_cache_bytes=%zu", static_cast<unsigned long long>(mState->batches), static_cast<unsigned long long>(mState->hudBatches), static_cast<unsigned long long>(mState->mixedViewHudBatches), static_cast<unsigned long long>(mState->groupedHudCommands), static_cast<unsigned long long>(mState->sprites), static_cast<unsigned long long>(mState->fills), static_cast<unsigned long long>(mState->matrixCommands), static_cast<unsigned long long>(mState->columnBatches), static_cast<unsigned long long>(mState->remaps), static_cast<unsigned long long>(mState->drawAreaCommands), static_cast<unsigned long long>(mState->darkenCommands), static_cast<unsigned long long>(mState->noopMatrices), static_cast<unsigned long long>(mState->queueBreaks), static_cast<unsigned long long>(mState->passEnds), static_cast<unsigned long long>(mState->maxBatchCommands), static_cast<unsigned long long>(mState->noopShadows), static_cast<unsigned long long>(mState->uploads), static_cast<unsigned long long>(mState->uploadBytes), static_cast<unsigned long long>(mState->poolResets), mState->imagePools[0].capacity + mState->imagePools[1].capacity, mState->imagePools[0].used + mState->imagePools[1].used, mState->cacheBytes, static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(mState->inputBufferGrows), static_cast<unsigned long long>(mState->inputBufferUpdates), static_cast<unsigned long long>(mState->inputUploadBytes), mState->bitmapCacheBytes);
 
 				for (std::size_t i = 0; i < mState->imagePools.size(); ++i)
 				{
 					auto& pool = mState->imagePools[i];
-					Logging::Event(Logging::ECategory::Renderer, "sprite_image_pool_summary", "revision=33 kind=%s uploads=%llu upload_bytes=%llu resets=%llu capacity_bytes=%zu used_bytes=%zu", i == 0 ? "sprites" : "snapshots", static_cast<unsigned long long>(pool.uploads), static_cast<unsigned long long>(pool.uploadBytes), static_cast<unsigned long long>(pool.resets), pool.capacity, pool.used);
-					pool.uploads = pool.uploadBytes = pool.resets = 0;
+					Logging::Event(Logging::ECategory::Renderer, "sprite_image_pool_summary", "revision=35 kind=%s uploads=%llu upload_bytes=%llu resets=%llu capacity_bytes=%zu used_bytes=%zu growth_copies=%llu growth_copy_bytes=%llu", i == 0 ? "sprites" : "snapshots", static_cast<unsigned long long>(pool.uploads), static_cast<unsigned long long>(pool.uploadBytes), static_cast<unsigned long long>(pool.resets), pool.capacity, pool.used, static_cast<unsigned long long>(pool.growthCopies), static_cast<unsigned long long>(pool.growthCopyBytes));
+					pool.uploads = pool.uploadBytes = pool.resets = pool.growthCopies = pool.growthCopyBytes = 0;
 				}
 
-				Logging::Event(Logging::ECategory::Renderer, "sprite_hud_budget_summary", "revision=33 shared_image_reuses=%llu command_limits=%llu tile_limits=%llu image_limits=%llu replay_limits=%llu", static_cast<unsigned long long>(mState->sharedImageReuses), static_cast<unsigned long long>(mState->hudLimits[0]), static_cast<unsigned long long>(mState->hudLimits[1]), static_cast<unsigned long long>(mState->hudLimits[2]), static_cast<unsigned long long>(mState->hudLimits[3]));
+				Logging::Event(Logging::ECategory::Renderer, "sprite_hud_budget_summary", "revision=35 shared_image_reuses=%llu command_limits=%llu tile_limits=%llu image_limits=%llu replay_limits=%llu", static_cast<unsigned long long>(mState->sharedImageReuses), static_cast<unsigned long long>(mState->hudLimits[0]), static_cast<unsigned long long>(mState->hudLimits[1]), static_cast<unsigned long long>(mState->hudLimits[2]), static_cast<unsigned long long>(mState->hudLimits[3]));
 				mState->sharedImageReuses = 0;
 				mState->hudLimits = { };
 
-				Logging::Event(Logging::ECategory::Renderer, "sprite_snapshot_transfer_summary", "revision=33 source_creates=%llu source_evictions=%llu full_uploads=%llu delta_uploads=%llu unchanged_reuses=%llu gpu_copies=%llu update_calls=%llu upload_bytes_saved=%llu source_bytes=%zu source_count=%zu", static_cast<unsigned long long>(mState->snapshotSourceCreates), static_cast<unsigned long long>(mState->snapshotSourceEvictions), static_cast<unsigned long long>(mState->snapshotFullUploads), static_cast<unsigned long long>(mState->snapshotDeltaUploads), static_cast<unsigned long long>(mState->snapshotSourceReuses), static_cast<unsigned long long>(mState->snapshotSourceCopies), static_cast<unsigned long long>(mState->snapshotUpdateCalls), static_cast<unsigned long long>(mState->snapshotUploadBytesSaved), mState->snapshotSourceBytes, mState->snapshotSources.size());
+				Logging::Event(Logging::ECategory::Renderer, "sprite_snapshot_transfer_summary", "revision=35 source_creates=%llu source_evictions=%llu full_uploads=%llu delta_uploads=%llu unchanged_reuses=%llu gpu_copies=%llu update_calls=%llu upload_bytes_saved=%llu source_bytes=%zu source_count=%zu", static_cast<unsigned long long>(mState->snapshotSourceCreates), static_cast<unsigned long long>(mState->snapshotSourceEvictions), static_cast<unsigned long long>(mState->snapshotFullUploads), static_cast<unsigned long long>(mState->snapshotDeltaUploads), static_cast<unsigned long long>(mState->snapshotSourceReuses), static_cast<unsigned long long>(mState->snapshotSourceCopies), static_cast<unsigned long long>(mState->snapshotUpdateCalls), static_cast<unsigned long long>(mState->snapshotUploadBytesSaved), mState->snapshotSourceBytes, mState->snapshotSources.size());
 				mState->snapshotSourceCreates = mState->snapshotSourceEvictions = mState->snapshotFullUploads = mState->snapshotDeltaUploads = 0;
 				mState->snapshotSourceReuses = mState->snapshotSourceCopies = mState->snapshotUpdateCalls = mState->snapshotUploadBytesSaved = 0;
+				Logging::Event(Logging::ECategory::Renderer, "sprite_snapshot_slot_summary", "revision=35 reused_slots=%llu avoided_copy_bytes=%llu", static_cast<unsigned long long>(mState->snapshotSlotReuses), static_cast<unsigned long long>(mState->snapshotSlotBytes));
+				mState->snapshotSlotReuses = mState->snapshotSlotBytes = 0;
 
-				Logging::Event(Logging::ECategory::Renderer, "sprite_span_summary", "revision=33 mixed_batches=%llu pixel_dispatches=%llu matrix_dispatches=%llu parallel_commands_in_mixed=%llu legacy_matrix_batches=%llu", static_cast<unsigned long long>(mState->mixedBatches), static_cast<unsigned long long>(mState->pixelDispatches), static_cast<unsigned long long>(mState->matrixDispatches), static_cast<unsigned long long>(mState->parallelCommands), static_cast<unsigned long long>(mState->legacyMatrixBatches));
-				mState->mixedBatches = mState->pixelDispatches = mState->matrixDispatches = mState->parallelCommands = mState->legacyMatrixBatches = 0;
-				Logging::Event(Logging::ECategory::Renderer, "sprite_build_buffer_summary", "revision=33 growth_batches=%llu trims=%llu retained_bytes=%zu", static_cast<unsigned long long>(mState->buildBufferGrows), static_cast<unsigned long long>(mState->buildBufferTrims), mState->build.RetainedBytes());
+				Logging::Event(Logging::ECategory::Renderer, "sprite_span_summary", "revision=35 mixed_batches=%llu pixel_dispatches=%llu matrix_dispatches=%llu parallel_commands_in_mixed=%llu legacy_matrix_batches=%llu split_column_batches=%llu independent_pixels=%llu", static_cast<unsigned long long>(mState->mixedBatches), static_cast<unsigned long long>(mState->pixelDispatches), static_cast<unsigned long long>(mState->matrixDispatches), static_cast<unsigned long long>(mState->parallelCommands), static_cast<unsigned long long>(mState->legacyMatrixBatches), static_cast<unsigned long long>(mState->splitColumnBatches), static_cast<unsigned long long>(mState->independentColumnPixels));
+				mState->mixedBatches = mState->pixelDispatches = mState->matrixDispatches = mState->parallelCommands = mState->legacyMatrixBatches = mState->splitColumnBatches = mState->independentColumnPixels = 0;
+				Logging::Event(Logging::ECategory::Renderer, "sprite_build_buffer_summary", "revision=35 growth_batches=%llu trims=%llu retained_bytes=%zu", static_cast<unsigned long long>(mState->buildBufferGrows), static_cast<unsigned long long>(mState->buildBufferTrims), mState->build.RetainedBytes());
 				mState->buildBufferGrows = mState->buildBufferTrims = 0;
 
 				for (auto& entry : mState->barrierSummaries)
 				{
 					if (entry.batches != 0)
-						Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_barrier_summary", "revision=33 reason=%s batches=%llu commands=%llu submit_ms=%llu", entry.reason, static_cast<unsigned long long>(entry.batches), static_cast<unsigned long long>(entry.commands), static_cast<unsigned long long>(entry.submitMilliseconds));
+						Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_barrier_summary", "revision=35 reason=%s batches=%llu commands=%llu submit_ms=%llu", entry.reason, static_cast<unsigned long long>(entry.batches), static_cast<unsigned long long>(entry.commands), static_cast<unsigned long long>(entry.submitMilliseconds));
 
 					entry.batches = entry.commands = entry.submitMilliseconds = 0;
 				}
@@ -2763,7 +2930,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		const char* reason = depth != 2 ? "depth" : palette == nullptr                                ? "palette"
 		                                        : !mState->bitmaps->ResolveDrawTarget(bitmap, target) ? "target"
 		                                                                                              : "image_or_submission";
-		Logging::Event(Logging::ECategory::Renderer, "sprite_shade_cpu", "revision=33 reason=%s id=%u type=%u depth=%u brightness=%u x=%d y=%d bob=%d,%d,%d,%d target=%dx%d active_target=%u same_root=%u", reason, id, BobManager_GetBobType(manager, id), depth, factor, x, y, bob.x, bob.y, bob.width, bob.height, bitmap->GetRectangle().width, bitmap->GetRectangle().height, bitmap == mState->bitmap, Root(bitmap) == mState->drawTarget.root);
+		Logging::Event(Logging::ECategory::Renderer, "sprite_shade_cpu", "revision=35 reason=%s id=%u type=%u depth=%u brightness=%u x=%d y=%d bob=%d,%d,%d,%d target=%dx%d active_target=%u same_root=%u", reason, id, BobManager_GetBobType(manager, id), depth, factor, x, y, bob.x, bob.y, bob.width, bob.height, bitmap->GetRectangle().width, bitmap->GetRectangle().height, bitmap == mState->bitmap, Root(bitmap) == mState->drawTarget.root);
 	}
 
 	static CSpriteRenderer* EffectRenderer()

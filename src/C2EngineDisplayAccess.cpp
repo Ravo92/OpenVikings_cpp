@@ -1,4 +1,5 @@
 #include "HardwareSpriteRenderer.h"
+#include "HardwareTerrainRenderer.h"
 #include "ApplicationGlobals.h"
 #include "C2E2LevelOfDetailManager.h"
 #include "C2EngineDisplayAccess.h"
@@ -19,6 +20,8 @@
 #include "NetworkSessionAccess.h"
 #include "RemasterLog.h"
 #include "SwitchIdentifiers.h"
+#include "X2DApplication.h"
+#include "X2DDisplay.h"
 #include "XBasicTypes.h"
 #include "XBitmap.h"
 #include "XBobManager.h"
@@ -29,7 +32,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <new>
+#include <utility>
 #include <windows.h>
 
 // Untranslated original routines. The unused EDX parameter preserves the
@@ -821,6 +826,17 @@ namespace NC2E2
 		std::memcpy(static_cast<std::byte*>(display) + offset, &value, sizeof(value));
 	}
 
+	struct SScrollBitmaps
+	{
+		std::unique_ptr<NXBasics::CBitmap> drawing;
+		std::unique_ptr<NXBasics::CBitmap> terrain;
+	};
+
+	// Retain one inactive set for the display that switched zoom modes.
+	static const void* gCachedScrollDisplay = nullptr;
+	static SScrollBitmaps gCachedScrollBitmaps;
+	static void Display_InitScrollVariablesWithBitmaps(void* display, SScrollBitmaps bitmaps);
+
 	// Original function: FUN_0047c65d
 	void* Display_Construct(void* display, NXBasics::CBitmap* bitmap, std::uint8_t active, NXBasics::CFont* font)
 	{
@@ -869,6 +885,12 @@ namespace NC2E2
 		C2DEngineDisplayManager::sTheObjectPtr->UnregisterDisplayObject(display);
 
 		Display_ExitScrollVariables(display);
+
+		if (gCachedScrollDisplay == display)
+		{
+			gCachedScrollDisplay = nullptr;
+			gCachedScrollBitmaps = { };
+		}
 
 		void* buffer;
 		std::memcpy(&buffer, static_cast<const std::byte*>(display) + NC2Layout::EngineDisplayOffset::GouraudShader, sizeof(buffer));
@@ -1027,8 +1049,32 @@ namespace NC2E2
 		{
 			std::uint32_t center = 0;
 			DE_Misc_GetDisplayedCenterMapPosition(display, &center);
-			Display_ExitScrollVariables(display);
-			Display_InitScrollVariables(display);
+			auto* output = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
+			const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
+			const auto* presentation = application != nullptr ? application->GetDisplay() : nullptr;
+			const bool cacheable = sizeof(void*) == 8 && NRemaster::Rendering::IsHardwareRendererSelected() && presentation != nullptr && presentation->IsMainWorldBitmap(output);
+
+			if (cacheable && (gCachedScrollDisplay == nullptr || gCachedScrollDisplay == display))
+			{
+				auto cached = std::move(gCachedScrollBitmaps);
+				auto* drawing = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
+				gCachedScrollDisplay = display;
+				gCachedScrollBitmaps.drawing.reset(drawing == output ? nullptr : drawing);
+				gCachedScrollBitmaps.terrain.reset(Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::StaticBitmap));
+				Display_InitScrollVariablesWithBitmaps(display, std::move(cached));
+			}
+			else
+			{
+				if (gCachedScrollDisplay == display)
+				{
+					gCachedScrollDisplay = nullptr;
+					gCachedScrollBitmaps = { };
+				}
+
+				Display_ExitScrollVariables(display);
+				Display_InitScrollVariables(display);
+			}
+
 			DE_SetWantedPositionToMapPoint(display, &center);
 		}
 	}
@@ -1227,6 +1273,11 @@ namespace NC2E2
 	// Original function: FUN_0048143c
 	void Display_InitScrollVariables(void* display)
 	{
+		Display_InitScrollVariablesWithBitmaps(display, { });
+	}
+
+	static void Display_InitScrollVariablesWithBitmaps(void* display, SScrollBitmaps bitmaps)
+	{
 		auto* displayBytes = static_cast<std::byte*>(display);
 
 		std::memset(displayBytes + NC2Layout::EngineDisplayOffset::WantedWorldPixelX, 0, NC2Layout::RecordSize::DisplayScrollState);
@@ -1249,11 +1300,18 @@ namespace NC2E2
 		rectangle.y = 0;
 
 		std::memcpy(displayBytes + NC2Layout::EngineDisplayOffset::BufferRectangle, &rectangle, sizeof(rectangle));
+		const auto depth = Display_ReadField<std::int32_t>(displayBitmap, NXBasics::BitmapOffset::Depth);
+		const auto matches = [&](const std::unique_ptr<NXBasics::CBitmap>& bitmap)
+		{
+
+			return bitmap != nullptr && bitmap->GetRectangle() == rectangle && Display_ReadField<std::int32_t>(bitmap.get(), NXBasics::BitmapOffset::Depth) == depth;
+		};
+		const bool drawingReused = zoom < 0 && matches(bitmaps.drawing);
+		const bool terrainReused = matches(bitmaps.terrain);
 
 		if (zoom < 0)
 		{
-			const std::int32_t depth = Display_ReadField<std::int32_t>(displayBitmap, NXBasics::BitmapOffset::Depth);
-			NXBasics::CBitmap* scrollBitmap = new (std::nothrow) NXBasics::CBitmap(rectangle, depth);
+			auto* scrollBitmap = drawingReused ? bitmaps.drawing.release() : new (std::nothrow) NXBasics::CBitmap(rectangle, depth);
 
 			Display_WriteField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap, scrollBitmap);
 		}
@@ -1265,11 +1323,14 @@ namespace NC2E2
 		// Reload the assigned display bitmap at the original access point.
 		displayBitmap = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
 
-		const std::int32_t depth = Display_ReadField<std::int32_t>(displayBitmap, NXBasics::BitmapOffset::Depth);
-		NXBasics::CBitmap* auxiliaryBitmap = new (std::nothrow) NXBasics::CBitmap(rectangle, depth);
+		const auto auxiliaryDepth = Display_ReadField<std::int32_t>(displayBitmap, NXBasics::BitmapOffset::Depth);
+		auto* auxiliaryBitmap = terrainReused && auxiliaryDepth == depth ? bitmaps.terrain.release() : new (std::nothrow) NXBasics::CBitmap(rectangle, auxiliaryDepth);
 
 		Display_WriteField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::StaticBitmap, auxiliaryBitmap);
 		Display_WriteField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
+
+		if (gCachedScrollDisplay == display)
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=35 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
 	}
 
 	// Original function: FUN_0048150e
