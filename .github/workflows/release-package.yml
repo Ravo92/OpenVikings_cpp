@@ -1,0 +1,95 @@
+name: Build release packages
+
+on:
+  # Only push events allocate versions. Re-running a build reuses its run number.
+  push:
+    branches: [remaster]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: 8th Wonder of the World (${{ matrix.architecture }})
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Win32
+            architecture: x86
+          - platform: x64
+            architecture: x64
+    env:
+      BUILD_PLATFORM: ${{ matrix.platform }}
+      PACKAGE_ARCHITECTURE: ${{ matrix.architecture }}
+      # Restore from source so the package can include the exact upstream archives.
+      VCPKG_BINARY_SOURCES: clear
+
+    steps:
+      - name: Set release version
+        shell: pwsh
+        run: |
+          $buildIndex = [long]$env:GITHUB_RUN_NUMBER - 1
+          $build = [long][math]::Floor($buildIndex / 1000)
+          $revision = $buildIndex % 1000
+          "RELEASE_VERSION=1.0.$build.$revision" >> $env:GITHUB_ENV
+
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Game.exe
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          if (!$msbuild) { throw 'MSBuild with the Visual C++ tools was not found.' }
+
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          $env:VCPKG_DOWNLOADS = Join-Path $env:RUNNER_TEMP 'vcpkg-downloads'
+          New-Item -ItemType Directory -Path $env:VCPKG_DOWNLOADS -Force | Out-Null
+          "VCPKG_DOWNLOADS=$env:VCPKG_DOWNLOADS" >> $env:GITHUB_ENV
+          & $msbuild OpenVikingsEightWonders.vcxproj /m /p:Configuration=Release "/p:Platform=$env:BUILD_PLATFORM" "/p:OpenVikingsVersion=$env:RELEASE_VERSION"
+
+      - name: Package the executable, licenses, and source
+        id: zip
+        shell: pwsh
+        run: |
+          $build = "OpenVikings/OpenVikingsEightWonders/$env:PACKAGE_ARCHITECTURE"
+          $executable = Get-Item -LiteralPath "$build/Game.exe"
+          if ($executable.VersionInfo.FileVersion -ne $env:RELEASE_VERSION -or $executable.VersionInfo.ProductVersion -ne $env:RELEASE_VERSION) {
+            throw "Game.exe does not have the expected file and product version $env:RELEASE_VERSION."
+          }
+
+          $package = Join-Path $env:RUNNER_TEMP 'release-package'
+          $sources = New-Item -ItemType Directory -Path (Join-Path $package 'sources')
+          Copy-Item -LiteralPath $executable.FullName, 'LICENSE', 'CHANGELOG.md' -Destination $package
+          Copy-Item -LiteralPath "$build/licenses" -Destination $package -Recurse
+
+          $version = (Get-Content -Raw 'tools/vcpkg/ports/ffmpeg/vcpkg.json' | ConvertFrom-Json).version
+          Copy-Item -LiteralPath "$env:VCPKG_DOWNLOADS/ffmpeg-ffmpeg-n$version.tar.gz" -Destination $sources.FullName
+          if ($env:PACKAGE_ARCHITECTURE -eq 'x64') {
+            $port = Get-Content -Raw 'tools/vcpkg/ports/dmusic/portfile.cmake'
+            if ($port -notmatch '(?m)^\s*REF\s+([0-9a-f]{40})\s*$') { throw 'The pinned DirectMusic commit was not found.' }
+            Copy-Item -LiteralPath "$env:VCPKG_DOWNLOADS/dmusic-$($Matches[1]).tar.gz" -Destination $sources.FullName
+          }
+
+          git archive --format=zip --prefix=OpenVikings/ "--output=$($sources.FullName)/OpenVikings-source.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not archive the OpenVikings source.' }
+
+          $packageName = "OpenVikings-EightWonders-$env:PACKAGE_ARCHITECTURE-$env:RELEASE_VERSION"
+          if ([int]$env:GITHUB_RUN_ATTEMPT -gt 1) {
+            $packageName += "-attempt-$env:GITHUB_RUN_ATTEMPT"
+          }
+          $zip = Join-Path $env:RUNNER_TEMP "$packageName.zip"
+          Compress-Archive -Path "$package/*" -DestinationPath $zip
+          "path=$zip" >> $env:GITHUB_OUTPUT
+
+      - name: Upload the release ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.zip.outputs.path }}
+          archive: false
+          if-no-files-found: error

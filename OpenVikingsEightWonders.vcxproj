@@ -39,6 +39,7 @@
   </ImportGroup>
   <PropertyGroup>
     <TargetName>Game</TargetName>
+    <OpenVikingsVersion Condition="'$(OpenVikingsVersion)'==''">1.0.0.0</OpenVikingsVersion>
   </PropertyGroup>
   <Import Project="OpenVikings.Build.props" />
   <ItemGroup>
@@ -46,7 +47,7 @@
     <ClInclude Include="src\GameApplication.h" />
     <ClInclude Include="src\GameProfile.h" />
     <ResourceCompile Include="OpenVikings.rc">
-      <PreprocessorDefinitions>OPENVIKINGS_EIGHTWONDERS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>OPENVIKINGS_EIGHTWONDERS;OPENVIKINGS_VERSION=$(OpenVikingsVersion);OPENVIKINGS_VERSION_NUMBERS=$(OpenVikingsVersion.Replace('.', ','));%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ResourceCompile>
     <Image Include="icon.ico" />
   </ItemGroup>

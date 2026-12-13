@@ -34,10 +34,11 @@ Next steps include further bug fixes, performance improvements and support for l
 You will need:
 
 - Windows 10 version 1703 or later and a graphics device supporting DirectX 11.
+- The [Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) for the architecture of the build you use.
 - Your own legally obtained game and its original data. **8th Wonder of the World** is the main supported target; **Cultures 2** and **Die Saga** compatibility is experimental.
-- A build of OpenVikings from the `remaster` branch.
+- A build of OpenVikings from the `remaster` branch. For **8th Wonder of the World**, open the latest successful [Build release packages](https://github.com/Ravo92/OpenVikings_cpp/actions/workflows/release-package.yml) run and download the Windows x64 or x86 ZIP from **Artifacts**. You can also [build from source](#build-from-source).
 
-Build the game using the instructions below. For **8th Wonder of the World**, prepare a game-data root with these folders from your original installation. Preserve the filenames and language subfolders:
+Extract the ZIP and use `Game.exe` with your original installation as the working directory. For **8th Wonder of the World**, the game-data root needs these folders from your original installation. Preserve the filenames and language subfolders:
 
 ```text
 datax/
@@ -51,6 +52,8 @@ datax/
 The music backend is compiled into the engine; `gedx8musicdrv.dll` is no longer required. Win32 retains the reconstructed DirectMusic driver. The experimental x64 backend synthesizes the original SGT/DLS music through GothicKit/dmusic, without the legacy DirectMusic performance component. MPEG films use the Windows media components and available codecs; Cultures 2 BIK films use the integrated FFmpeg decoder. Run OpenVikings with the game-data root as its working directory; set this in your shortcut or Visual Studio debugger settings.
 
 Each game has its own launcher, which selects its resource profile automatically. Use each game's own installation as its working directory. **Cultures 2** uses its own menus, campaign map, animal selection and music directory, supports compressed sound effects, and plays the original BIK videos through statically linked FFmpeg libraries, without `binkw32.dll`. **Die Saga** includes its own resource profile, the Nordland, Wunder and Saga campaign screens, and both user-campaign menus. Compatibility for both games remains experimental. **Northland** currently displays a notice that its data loading is not implemented yet.
+
+Release packages share a version across x86 and x64. Each push to `remaster` advances the version from `1.0.0.0`. After `1.0.0.999`, the next version is `1.0.1.0`. The ZIP filename and Windows executable properties show the package version.
 
 ## Build from source
 
