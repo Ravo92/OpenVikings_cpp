@@ -36,7 +36,7 @@ You will need:
 - Windows 10 version 1703 or later and a graphics device supporting DirectX 11.
 - The [Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) for the architecture of the build you use.
 - Your own legally obtained game and its original data. **8th Wonder of the World** is the main supported target; **Cultures 2** and **Die Saga** compatibility is experimental.
-- A build of OpenVikings from the `remaster` branch. For **8th Wonder of the World**, open the latest successful [Build release packages](https://github.com/Ravo92/OpenVikings_cpp/actions/workflows/release-package.yml) run and download the Windows x64 or x86 ZIP from **Artifacts**. You can also [build from source](#build-from-source).
+- A build of OpenVikings from the `remaster` branch. For **8th Wonder of the World**, download the Windows x64 or x86 ZIP under **Assets** on the [Releases page](https://github.com/Ravo92/OpenVikings_cpp/releases). You can also [build from source](#build-from-source).
 
 Extract the ZIP and use `Game.exe` with your original installation as the working directory. For **8th Wonder of the World**, the game-data root needs these folders from your original installation. Preserve the filenames and language subfolders:
 
