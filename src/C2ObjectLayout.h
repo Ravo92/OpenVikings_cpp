@@ -33,7 +33,7 @@
 #include "InGameGuiMissionInfoWindow.h"
 #include "InGameGuiOptionsWindowAccess.h"
 #include "GuiListBoxElementAccess.h"
-#include "NetworkShutdown.h"
+#include "NetworkIdentity.h"
 #include "HyperLinkTextSystem.h"
 #include "InGameGuiMousePointer.h"
 #include "MainMenuGuiManager.h"
@@ -1039,11 +1039,7 @@ namespace NC2Layout
 
 		inline constexpr auto GuiClockElement = (sizeof(void*) == 8 ? 104 : 80);
 
-		inline constexpr auto WindowsVideoPlayer = 44;
-
 		inline constexpr auto Palette = sizeof(void*) == 8 ? 1048 : 1036;
-
-		inline constexpr auto TitleScreenManager = sizeof(NMasterControlProgram::STitleScreenStorage);
 
 		inline constexpr auto GuiListBoxController = sizeof(NC2InGameGuiBaseListBox::SListBoxControllerStorage);
 
@@ -2015,13 +2011,9 @@ namespace NC2Layout
 
 		inline constexpr auto EngineHouseAreaPointerUnsigned = sizeof(void*);
 
-		inline constexpr auto GameControlStartupPlayer = 0x0C;
-
 		inline constexpr auto TribeBuildRequirementItemUnsigned = 4u;
 
 		inline constexpr auto PlayerDiplomacyStateUnsigned = 4u;
-
-		inline constexpr auto GameControlStartupPlayerUnsigned = 12u;
 
 		inline constexpr auto HumanProductionCounterUnsigned = 4u;
 
@@ -2175,8 +2167,6 @@ namespace NC2Layout
 
 		inline constexpr auto MenuChatHistory = 2324;
 
-		inline constexpr auto MenuLobby = 352;
-
 		inline constexpr auto MenuPlayerListWithSelection = 1092;
 
 		inline constexpr auto MenuSessionList = 1204;
@@ -2186,8 +2176,6 @@ namespace NC2Layout
 		inline constexpr auto SessionSummaryUnsigned = sizeof(NNetwork::SSessionSummary);
 
 		inline constexpr auto MenuNetworkMessage = 360;
-
-		inline constexpr auto MenuLobbyPlayerRowUnsigned = 0x10u;
 
 		inline constexpr auto MenuNamedGuidRowUnsigned = 0x78u;
 
@@ -4532,7 +4520,6 @@ namespace NC2Layout
 		inline constexpr auto SuppressPreviewDarkening = offsetof(NC2MainMenuGuiManager::CGuiManager, suppressPreviewDarkening);
 		inline constexpr auto PlayerButtons = offsetof(NC2MainMenuGuiManager::CGuiManager, playerButtons);
 		inline constexpr auto WorldDisplayElement = offsetof(NC2MainMenuGuiManager::CGuiManager, worldDisplayElement);
-		inline constexpr auto LobbyMode = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData);
 
 		inline constexpr auto PlayerChangeCount = offsetof(NC2MainMenuGuiManager::CGuiManager, networkPlayers) + 1084;
 
@@ -4547,20 +4534,6 @@ namespace NC2Layout
 		inline constexpr auto FirstProviderGuidUnsigned = offsetof(NC2MainMenuGuiManager::CGuiManager, serviceProviders) + 108;
 
 		inline constexpr auto ProviderRows = offsetof(NC2MainMenuGuiManager::CGuiManager, serviceProviders) + 4;
-
-		inline constexpr auto LobbyDifficulty = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData) + 348;
-
-		inline constexpr auto FixedPlayerColors = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData) + 344;
-
-		inline constexpr auto FirstLobbyPlayerColor = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData) + 36;
-
-		inline constexpr auto FirstLobbyPlayerOptions = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData) + 32;
-
-		inline constexpr auto FirstLobbyPlayerType = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData) + 28;
-
-		inline constexpr auto LobbyPlayerRows = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData) + 24;
-
-		inline constexpr auto LobbySavegameId = offsetof(NC2MainMenuGuiManager::CGuiManager, lobbyData) + 20;
 
 		inline constexpr auto SelectedPlayerId = offsetof(NC2MainMenuGuiManager::CGuiManager, networkPlayers) + 1088;
 
@@ -4579,80 +4552,6 @@ namespace NC2Layout
 		inline constexpr auto ProviderRowsUnsigned = offsetof(NC2MainMenuGuiManager::CGuiManager, serviceProviders) + 4;
 
 		inline constexpr auto ProviderCount = offsetof(NC2MainMenuGuiManager::CGuiManager, serviceProviders);
-	}
-
-	namespace MenuLobbyPlayerTypeViewOffset
-	{
-		inline constexpr auto Color = 8;
-
-		inline constexpr auto OptionsHighByte = 7;
-	}
-
-	namespace MenuLobbyPlayerOffset
-	{
-		inline constexpr auto NetworkPlayerId = 0;
-
-		inline constexpr auto Color = 0x0C;
-
-		inline constexpr auto Options = 8;
-
-		inline constexpr auto Type = 4;
-	}
-
-	namespace MenuLobbyOffset
-	{
-		inline constexpr auto Difficulty = 0x15C;
-
-		inline constexpr auto FixedPlayerColors = 0x158;
-
-		inline constexpr auto Players = 0x18;
-
-		inline constexpr auto SavegameId = 0x14;
-
-		inline constexpr auto MapGuid = 4;
-
-		inline constexpr auto Mode = 0;
-	}
-
-	namespace MenuLobbyOptionsViewOffset
-	{
-		inline constexpr auto HighByteUnsigned = 3u;
-	}
-
-	namespace GameControlStartupOffset
-	{
-		inline constexpr auto MultiplayerMapGuidUnsigned = 0x18u;
-
-		inline constexpr auto SingleMapGuidUnsigned = 4u;
-
-		inline constexpr auto LocalNetworkPlayerId = 0x28;
-
-		inline constexpr auto FirstPlayerNetworkId = 0x34;
-
-		inline constexpr auto FirstPlayerColor = 0x30;
-
-		inline constexpr auto FirstPlayerType = 0x2C;
-
-		inline constexpr auto DifficultyLevel = 0x11C;
-
-		inline constexpr auto FirstPlayerNetworkIdUnsigned = 0x34u;
-
-		inline constexpr auto FirstPlayerColorUnsigned = 0x30u;
-
-		inline constexpr auto FirstPlayerTypeUnsigned = 0x2Cu;
-
-		inline constexpr auto SingleMapGuid = 4;
-
-		inline constexpr auto SavegameId = 0x14;
-
-		inline constexpr auto Mode = 0;
-	}
-
-	namespace MasterControlProgramOffset
-	{
-		inline constexpr auto StartupDifficulty = 0x148;
-
-		inline constexpr auto StartupData = 0x2C;
 	}
 
 	namespace MenuNetworkMessageOffset
@@ -5282,35 +5181,6 @@ namespace NC2Layout
 		inline constexpr auto X = 0;
 	}
 
-	namespace TitleScreenManagerOffset
-	{
-		inline constexpr auto FmvStem = offsetof(NMasterControlProgram::STitleScreenStorage, fmvStem);
-
-		inline constexpr auto PictureStartedAtMilliseconds = offsetof(NMasterControlProgram::STitleScreenStorage, pictureStartedAtMilliseconds);
-
-		inline constexpr auto PictureIndex = offsetof(NMasterControlProgram::STitleScreenStorage, pictureIndex);
-
-		inline constexpr auto PostPictureSequence = offsetof(NMasterControlProgram::STitleScreenStorage, postPictureSequence);
-
-		inline constexpr auto PrePictureSequence = offsetof(NMasterControlProgram::STitleScreenStorage, prePictureSequence);
-
-		inline constexpr auto NextIntroPending = offsetof(NMasterControlProgram::STitleScreenStorage, nextIntroPending);
-
-		inline constexpr auto CursorHideRequested = offsetof(NMasterControlProgram::STitleScreenStorage, cursorHideRequested);
-
-		inline constexpr auto FmvActive = offsetof(NMasterControlProgram::STitleScreenStorage, fmvActive);
-
-		inline constexpr auto FmvMode = offsetof(NMasterControlProgram::STitleScreenStorage, fmvMode);
-
-		inline constexpr auto GrayscalePalette = offsetof(NMasterControlProgram::STitleScreenStorage, grayscalePalette);
-
-		inline constexpr auto Font = offsetof(NMasterControlProgram::STitleScreenStorage, font);
-
-		inline constexpr auto ScreenBitmap = offsetof(NMasterControlProgram::STitleScreenStorage, screenBitmap);
-
-		inline constexpr auto PictureBitmap = offsetof(NMasterControlProgram::STitleScreenStorage, pictureBitmap);
-	}
-
 	namespace ApplicationOffset
 	{
 		inline constexpr auto Window = 0x4C;
@@ -5596,25 +5466,6 @@ namespace NC2Layout
 		inline constexpr auto SpecialItemType = offsetof(NC2InGameGuiMiscWindows::SConstructionSelectionWindowStorage, specialItemType);
 	}
 
-	namespace BitmapStorageOffset
-	{
-		inline constexpr auto RawMemory = sizeof(void*) == 8 ? 48 : 36;
-		inline constexpr auto Palette = sizeof(void*) == 8 ? 104 : 76;
-		inline constexpr auto TrueColorMemory = sizeof(void*) == 8 ? 64 : 44;
-
-		inline constexpr auto HighColorMemory = sizeof(void*) == 8 ? 56 : 40;
-
-		inline constexpr auto RowPixelCount = sizeof(void*) == 8 ? 72 : 48;
-
-		inline constexpr auto Height = sizeof(void*) == 8 ? 24 : 20;
-
-		inline constexpr auto Width = sizeof(void*) == 8 ? 20 : 16;
-
-		inline constexpr auto Depth = sizeof(void*) == 8 ? 8 : 4;
-
-		inline constexpr auto BytesPerPixel = sizeof(void*) == 8 ? 76 : 52;
-	}
-
 	namespace ObservationWindowOffset
 	{
 		inline constexpr auto HouseRevision = offsetof(NC2InGameGuiWorldWindow::SObservationWindowStorage, houseRevision);
@@ -5751,17 +5602,6 @@ namespace NC2Layout
 		inline constexpr auto ValidSelection = offsetof(NC2InGameGuiSelectedAction::SHumanEquipmentWindowStorage, validSelection);
 
 		inline constexpr auto SelectionChangeCount = offsetof(NC2InGameGuiSelectedAction::SHumanEquipmentWindowStorage, selectionChangeCount);
-	}
-
-	namespace PreIngameFmvOffset
-	{
-		inline constexpr auto CursorHideRequested = offsetof(NMasterControlProgram::SPreIngameFmvStorage, cursorHideRequested);
-
-		inline constexpr auto FmvActive = offsetof(NMasterControlProgram::SPreIngameFmvStorage, fmvActive);
-
-		inline constexpr auto FmvRequested = offsetof(NMasterControlProgram::SPreIngameFmvStorage, fmvRequested);
-
-		inline constexpr auto ScreenBitmap = offsetof(NMasterControlProgram::SPreIngameFmvStorage, screenBitmap);
 	}
 
 	namespace GameAssistantPlayerOffset
@@ -6389,16 +6229,6 @@ namespace NC2Layout
 	namespace HumanSearchPilePointOffset
 	{
 		inline constexpr auto PointsUnsigned = 8u;
-	}
-
-	namespace StorableOffset
-	{
-		inline constexpr auto VirtualTable = 0;
-	}
-
-	namespace StorableVirtualTableOffset
-	{
-		inline constexpr auto DeletingDestructor = 3 * sizeof(void*);
 	}
 
 	namespace GuiWindowClipSizeOffset

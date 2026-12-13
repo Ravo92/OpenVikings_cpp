@@ -34,7 +34,7 @@
 
 #include <array>
 #include <cstring>
-#include <Windows.h>
+#include "platform/Clock.h"
 
 namespace NC2InGameGuiMiscWindows
 {
@@ -387,7 +387,7 @@ namespace NC2InGameGuiMiscWindows
 			}
 		}
 
-		Write(window, NC2Layout::DiplomacyWindowOffset::LastButtonsUpdateTick, timeGetTime());
+		Write(window, NC2Layout::DiplomacyWindowOffset::LastButtonsUpdateTick, NRemaster::Platform::Milliseconds());
 	}
 
 	// Original function: FUN_004afb38.

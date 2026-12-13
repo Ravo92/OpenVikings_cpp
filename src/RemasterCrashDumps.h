@@ -2,7 +2,7 @@
 
 namespace NRemaster::CrashDumps
 {
-#if defined(_DEBUG)
+#if defined(_WIN32) && defined(_DEBUG)
 	bool RunHelperIfRequested(const char* commandLine, int& exitCode) noexcept;
 	void Initialize() noexcept;
 	void WriteFatalError(const char* message) noexcept;

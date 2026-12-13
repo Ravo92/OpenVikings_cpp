@@ -51,7 +51,7 @@ namespace NC2Logic
 	{
 		for (auto*& strings : gStaticStrings)
 		{
-			NC2Lifetime::DeleteStorable(strings);
+			delete strings;
 			strings = nullptr;
 		}
 

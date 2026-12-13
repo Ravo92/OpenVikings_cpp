@@ -22,7 +22,8 @@
 #include "XFileAccess.h"
 #include "XMemory.h"
 #include "XNumericConstants.h"
-#include <Windows.h>
+#include "platform/Clock.h"
+#include "platform/LocalTime.h"
 
 namespace NC2Logic
 {
@@ -156,10 +157,9 @@ namespace NC2Logic
 		io->IO_Memory_WriteString(version);
 		io->IO_Tool_Chunk_FinishAndWrite();
 		io->IO_Tool_Chunk_StartCreation(SwitchIds::SavegameInfoChunk::CreationTime, 1);
-		SYSTEMTIME time;
-		::GetLocalTime(&time);
+		const auto time = NRemaster::Platform::LocalTimestamp();
 
-		for (auto value : { time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds })
+		for (auto value : { time.year, time.month, time.day, time.hour, time.minute, time.second, time.milliseconds })
 		{
 			io->IO_Memory_WriteLong(value);
 		}
@@ -350,13 +350,7 @@ namespace NC2Logic
 
 					if (map != nullptr && map->userMap != 0)
 					{
-						void* library = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::SArchiveState), 1);
-
-						if (library != nullptr)
-							library = NXBasics::Archive_Initialize(library, map->archiveFilename);
-
-						gGameStaticVars.mapFileLibrary = library;
-						NXBasics::CFile::FileSystem_FileLibrary_Add(library);
+						gGameStaticVars.mapFileLibrary = NXBasics::MountArchive(map->archiveFilename).release();
 					}
 
 					break;
@@ -385,7 +379,7 @@ namespace NC2Logic
 		CCallbackManager::sTheObjectPtr->ExecuteCallback(0x15, false, reinterpret_cast<std::uintptr_t>(io), 0, 0);
 		House_RestoreDoorPointsAfterLoad();
 		CCallbackManager::sTheObjectPtr->ExecuteCallback(0x16, false, 0, 0, 0);
-		const auto now = ::timeGetTime();
+		const auto now = NRemaster::Platform::Milliseconds();
 		gGameInitialized = 1;
 		gGameTime.lastRealTime = static_cast<double>(now);
 	}

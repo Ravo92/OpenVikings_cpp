@@ -1,32 +1,36 @@
+#include "RemasterCrashDumps.h"
+#include "RemasterLog.h"
 #include "XCrtFileAccess.h"
 #include "XDiagnostics.h"
 #include "XSystemManager.h"
-#include "RemasterCrashDumps.h"
 
 #include <cstdarg>
-#include <cstring>
-#include <Windows.h>
+#include <cstdio>
 
 namespace NXBasics
 {
+	namespace
+	{
+		void ReportFallback(const char* label, const char* message)
+		{
+			char line[544]{ };
+			std::snprintf(line, sizeof(line), "NXBasics: %s: %s\n", label, message);
+			NRemaster::Logging::ReportError(line);
+		}
+	}
+
 	// Original function: FUN_00406935
 	void __cdecl ReportFatalError(const char* format, ...)
 	{
-		char buffer[500];
+		char buffer[500]{ };
 
 		va_list arguments;
 		va_start(arguments, format);
-
 		Runtime_FormatString(buffer, 499, format, arguments);
-
 		va_end(arguments);
 
-		using FatalErrorCallback = void(__cdecl*)(const char*);
+		const auto callback = CXBSystemManager::sFatalErrorFunctionPtr;
 
-		FatalErrorCallback callback;
-		std::memcpy(&callback, &CXBSystemManager::sFatalErrorFunctionPtr, sizeof(callback));
-
-		buffer[499] = '\0';
 		NRemaster::CrashDumps::WriteFatalError(buffer);
 
 		if (callback != nullptr)
@@ -36,9 +40,7 @@ namespace NXBasics
 			return;
 		}
 
-		OutputDebugStringA("\n\nNXBasics: FATAL ERROR:\n\n");
-		OutputDebugStringA(buffer);
-		OutputDebugStringA("\n\n\n");
+		ReportFallback("FATAL ERROR", buffer);
 
 		Runtime_Abort();
 	}
@@ -46,21 +48,14 @@ namespace NXBasics
 	// Original function: FUN_00406995
 	void __cdecl ReportWarning(const char* format, ...)
 	{
-		char buffer[500];
+		char buffer[500]{ };
 
 		va_list arguments;
 		va_start(arguments, format);
-
 		Runtime_FormatString(buffer, 499, format, arguments);
-
 		va_end(arguments);
 
-		using WarningCallback = void(__cdecl*)(const char*);
-
-		WarningCallback callback;
-		std::memcpy(&callback, &NXBasics::CXBSystemManager::sWarningErrorFunctionPtr, sizeof(callback));
-
-		buffer[499] = '\0';
+		const auto callback = CXBSystemManager::sWarningErrorFunctionPtr;
 
 		if (callback != nullptr)
 		{
@@ -69,8 +64,6 @@ namespace NXBasics
 			return;
 		}
 
-		OutputDebugStringA("\n\nNXBasics: WARNING:\n\n");
-		OutputDebugStringA(buffer);
-		OutputDebugStringA("\n\n\n");
+		ReportFallback("WARNING", buffer);
 	}
 }

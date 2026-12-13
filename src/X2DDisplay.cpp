@@ -45,20 +45,6 @@ namespace
 		return false;
 	}
 
-	std::uint32_t ExtractChannel(std::uint32_t pixel, std::uint32_t mask)
-	{
-		if (mask == 0)
-			return 0;
-
-		while ((mask & 1) == 0)
-		{
-			mask >>= 1;
-			pixel >>= 1;
-		}
-
-		return static_cast<std::uint32_t>(static_cast<std::uint64_t>(pixel & mask) * 255 / mask);
-	}
-
 	// The game renderer supplies one opaque image. A fullscreen triangle
 	// presents it without changing the monitor mode or the game's pixel formats.
 	constexpr char PresentationShader[] = R"(
@@ -276,223 +262,6 @@ namespace NXSys2DApp
 		std::uint32_t diagnosticFrames = 0;
 	};
 
-	CDisplay::CDisplay(bool fullscreen) : mFullscreen(fullscreen)
-	{
-	}
-
-	CDisplay::~CDisplay()
-	{
-		DisableHud();
-		ShutDown();
-	}
-
-	bool CDisplay::ConfigureHud(std::int32_t& width, std::int32_t& height)
-	{
-		DisableHud();
-		const int logicalWidth = MulDiv(width, 768, height);
-
-		if (!IsSupportedMode(logicalWidth, 768, 32))
-			return false;
-
-		void* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CBitmap));
-
-		if (memory == nullptr)
-			return false;
-
-		mWorldComposition = ::new (memory) NXBasics::CBitmap(width, height, 2);
-		mHudHeight = 768;
-		mHudWidth = logicalWidth;
-		width = mHudWidth;
-		height = mHudHeight;
-
-		return true;
-	}
-
-	void CDisplay::DisableHud()
-	{
-		if (mHudBitmap != nullptr)
-			NRemaster::Rendering::FlushHardwareSprites(nullptr, "hud_change");
-
-		mPresentHud = false;
-		mHudBitmap = nullptr;
-		mHudScratchBitmap = nullptr;
-		mMainWorldElement = nullptr;
-		mMainWorldBitmap = nullptr;
-		mHudWidth = mHudHeight = 0;
-		delete mWorldComposition;
-		mWorldComposition = nullptr;
-	}
-
-	bool CDisplay::IsHudBitmap(const NXBasics::CBitmap* bitmap) const
-	{
-		if (mHudBitmap == nullptr || bitmap == nullptr)
-			return false;
-
-		while (bitmap->GetSourceBitmap() != nullptr)
-			bitmap = bitmap->GetSourceBitmap();
-
-		return bitmap == mHudBitmap || bitmap == mHudScratchBitmap;
-	}
-
-	bool IsRemasterHudBitmap(const NXBasics::CBitmap* bitmap)
-	{
-		const auto* application = CApplication::sTheObjectPtr;
-		const auto* display = application != nullptr ? application->GetDisplay() : nullptr;
-
-		return display != nullptr && display->IsHudBitmap(bitmap);
-	}
-
-	bool CDisplay::IsMainWorldBitmap(const NXBasics::CBitmap* bitmap) const
-	{
-		while (bitmap != nullptr)
-		{
-			if (bitmap == mMainWorldBitmap || bitmap == mWorldComposition)
-				return true;
-
-			bitmap = bitmap->GetSourceBitmap();
-		}
-
-		return false;
-	}
-
-	void CDisplay::HudToWorld(std::int32_t* point) const
-	{
-		if (mHudWidth <= 0 || mHudHeight <= 0)
-		{
-
-			return;
-		}
-
-		point[0] = MulDiv(point[0], mWidth, mHudWidth);
-		point[1] = MulDiv(point[1], mHeight, mHudHeight);
-	}
-
-	void CDisplay::WorldToHud(std::int32_t* point) const
-	{
-		if (mHudWidth <= 0 || mHudHeight <= 0)
-		{
-
-			return;
-		}
-
-		point[0] = MulDiv(point[0], mHudWidth, mWidth);
-		point[1] = MulDiv(point[1], mHudHeight, mHeight);
-	}
-
-	void CompositeHudPixel(std::uint32_t& background, std::uint32_t foreground)
-	{
-		const auto inverse = foreground >> 24;
-
-		if (inverse == 255u)
-		{
-
-			return;
-		}
-
-		std::uint32_t result = (((background >> 24) * inverse) / 255u) << 24;
-
-		for (int shift = 0; shift < 24; shift += 8)
-		{
-			result |= (std::min)(255u, ((foreground >> shift) & 255u) + (((background >> shift) & 255u) * inverse) / 255u) << shift;
-		}
-
-		background = result;
-	}
-
-	void CDisplay::CompositeHudImage(const NXBasics::CBitmap* source, NXBasics::CBitmap* destination, std::int32_t x, std::int32_t y)
-	{
-		if (source == nullptr || destination == nullptr || source->mDepth != 2 || destination->mDepth != 2)
-		{
-
-			return;
-		}
-
-		if (NRemaster::Rendering::TryDrawHardwareBitmapImage(source, destination, x, y, NRemaster::Rendering::EBitmapImageMode::Composite))
-		{
-
-			return;
-		}
-
-		NRemaster::Rendering::FlushHardwareSprites(source, __FUNCTION__);
-		NRemaster::Rendering::FlushHardwareSprites(destination, __FUNCTION__);
-
-		for (int row = 0; row < source->mRectangle.height; ++row)
-		{
-			for (int column = 0; column < source->mRectangle.width; ++column)
-			{
-				const int dx = x + column, dy = y + row;
-
-				if (dx < 0 || dy < 0 || dx >= destination->mRectangle.width || dy >= destination->mRectangle.height)
-					continue;
-
-				const auto foreground = source->mTrueColorMemory[static_cast<std::size_t>(row) * source->mRowPixelCount + column];
-				auto& background = destination->mTrueColorMemory[static_cast<std::size_t>(dy) * destination->mRowPixelCount + dx];
-				CompositeHudPixel(background, foreground);
-			}
-		}
-	}
-
-	void CDisplay::CopyCompositedFrame(NXBasics::CBitmap* bitmap) const
-	{
-		if (bitmap == nullptr || bitmap->mDepth != 2 || bitmap->mRectangle.width != mWidth || bitmap->mRectangle.height != mHeight)
-		{
-
-			return;
-		}
-
-		ResolveHardwareFrame();
-		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
-		NRemaster::Rendering::FlushHardwareSprites(mHudBitmap, __FUNCTION__);
-
-		const bool pointFilter = mHudBitmap != nullptr && mWidth % mHudWidth == 0 && mHeight % mHudHeight == 0 && mWidth / mHudWidth == mHeight / mHudHeight;
-
-		for (int y = 0; y < mHeight; ++y)
-		{
-			for (int x = 0; x < mWidth; ++x)
-			{
-				const auto background = mPixels[static_cast<std::size_t>(y) * mWidth + x];
-				auto result = background & 0x00FFFFFF;
-
-				if (mHudBitmap != nullptr)
-				{
-					const double u = (x + 0.5) * mHudWidth / mWidth - 0.5;
-					const double v = (y + 0.5) * mHudHeight / mHeight - 0.5;
-					const int ix = u < 0 ? -1 : static_cast<int>(u), iy = v < 0 ? -1 : static_cast<int>(v);
-					const auto sample = [this](int sx, int sy)
-					{
-
-						return mHudBitmap->mTrueColorMemory[static_cast<std::size_t>((std::clamp)(sy, 0, mHudHeight - 1)) * mHudBitmap->mRowPixelCount + (std::clamp)(sx, 0, mHudWidth - 1)];
-					};
-					const auto p00 = sample(ix, iy), p10 = sample(ix + 1, iy), p01 = sample(ix, iy + 1), p11 = sample(ix + 1, iy + 1);
-					const auto channel = [&](int shift)
-					{
-						if (pointFilter)
-							return static_cast<double>((sample(static_cast<int>(u + 0.5), static_cast<int>(v + 0.5)) >> shift) & 255u);
-
-						const double fx = u - ix, fy = v - iy;
-
-						return ((p00 >> shift) & 255u) * (1 - fx) * (1 - fy) + ((p10 >> shift) & 255u) * fx * (1 - fy) + ((p01 >> shift) & 255u) * (1 - fx) * fy + ((p11 >> shift) & 255u) * fx * fy;
-					};
-					const double inverse = channel(24) / 255.0;
-					result = 0;
-
-					for (int shift = 0; shift < 24; shift += 8)
-					{
-						result |= static_cast<std::uint32_t>((std::min)(255.0, channel(shift) + ((background >> shift) & 255u) * inverse) + 0.5) << shift;
-					}
-				}
-
-				bitmap->mTrueColorMemory[static_cast<std::size_t>(y) * bitmap->mRowPixelCount + x] = result;
-			}
-		}
-	}
-
-	bool CDisplay::IsSupportedMode(std::uint32_t width, std::uint32_t height, std::uint32_t depth)
-	{
-
-		return width > 0 && height > 0 && width <= 8192 && height <= 8192 && static_cast<std::uint64_t>(width) * height <= 16777216 && depth == 32;
-	}
-
 	// Replaces the exclusive DirectDraw startup at Windows 0047ABDC..0047B056.
 	bool CDisplay::StartUp(HWND windowHandle, std::int32_t width, std::int32_t height, std::int32_t depth)
 	{
@@ -673,8 +442,7 @@ namespace NXSys2DApp
 			return;
 		}
 
-		ResolveHardwareFrame();
-		mHardwareFrame = false;
+		UseSoftwareFrame();
 		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "device_release", "logical=%dx%d", mWidth, mHeight);
 		auto& graphics = *mGraphics;
 		graphics.terrain.reset();
@@ -757,11 +525,7 @@ namespace NXSys2DApp
 		delete mHardwareFrameBitmap;
 		mHardwareFrameBitmap = nullptr;
 		mHardwareFrame = false;
-		delete mVideoFrame;
-		mVideoFrame = nullptr;
-		mVideoActive = mPresentHud = false;
-		NXBasics::Runtime_Free(mPixels);
-		mPixels = nullptr;
+		ReleaseFrameBuffer();
 	}
 
 	bool CDisplay::CreateFrameTexture()
@@ -829,8 +593,7 @@ namespace NXSys2DApp
 		if (!IsSupportedMode(width, height, depth))
 			return false;
 
-		ResolveHardwareFrame();
-		mHardwareFrame = false;
+		UseSoftwareFrame();
 
 		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "display_mode", "size=%dx%d depth=%d", width, height, depth);
 		mVideoActive = false;
@@ -838,20 +601,10 @@ namespace NXSys2DApp
 		if (mPixels != nullptr && mWidth == width && mHeight == height && mDepth == depth)
 			return true;
 
-		const std::size_t bytes = static_cast<std::size_t>(width) * height * sizeof(std::uint32_t);
-		auto* pixels = static_cast<std::uint32_t*>(NXBasics::Runtime_Allocate(bytes));
-
-		if (pixels == nullptr)
+		if (!ResizeFrameBuffer(width, height, depth))
 			return false;
 
-		std::memset(pixels, 0, bytes);
 		NRemaster::Rendering::ResetFrameProfile();
-		NXBasics::Runtime_Free(mPixels);
-		mPixels = pixels;
-		mWidth = width;
-		mHeight = height;
-		mDepth = depth;
-		// Keep the HWND and swapchain intact across image/video/loading/menu changes.
 
 		return mGraphics == nullptr || CreateFrameTexture();
 	}
@@ -921,59 +674,14 @@ namespace NXSys2DApp
 		return true;
 	}
 
-	RECT CDisplay::GetPresentationRectangle() const
+	NRemaster::Rendering::SViewport CDisplay::GetPresentationViewport() const
 	{
 		RECT client{ };
-		GetClientRect(mWindowHandle, &client);
 
-		if (mWidth <= 0 || mHeight <= 0 || client.right <= 0 || client.bottom <= 0)
-			return { };
-		// Requested FMV stretching fills the client area independently of game aspect.
-
-		if (mVideoActive)
-			return client;
-
-		LONG width = client.right;
-		LONG height = static_cast<LONG>(static_cast<std::int64_t>(width) * mHeight / mWidth);
-
-		if (height > client.bottom)
-		{
-			height = client.bottom;
-			width = static_cast<LONG>(static_cast<std::int64_t>(height) * mWidth / mHeight);
-		}
-
-		width = (std::max)(1L, width);
-		height = (std::max)(1L, height);
-		const LONG x = (client.right - width) / 2;
-		const LONG y = (client.bottom - height) / 2;
-
-		return { x, y, x + width, y + height };
-	}
-
-	POINT CDisplay::ScreenToGame(POINT point) const
-	{
-		ScreenToClient(mWindowHandle, &point);
-		const RECT area = GetPresentationRectangle();
-
-		if (area.right <= area.left || area.bottom <= area.top)
+		if (!mWindowHandle || !GetClientRect(mWindowHandle, &client))
 			return { };
 
-		const int width = mHudWidth > 0 ? mHudWidth : mWidth;
-		const int height = mHudHeight > 0 ? mHudHeight : mHeight;
-		point.x = (std::clamp)(MulDiv(point.x - area.left, width, area.right - area.left), 0, width - 1);
-		point.y = (std::clamp)(MulDiv(point.y - area.top, height, area.bottom - area.top), 0, height - 1);
-
-		return point;
-	}
-
-	POINT CDisplay::GameToScreen(POINT point) const
-	{
-		const RECT area = GetPresentationRectangle();
-		point.x = area.left + MulDiv(point.x, area.right - area.left, mHudWidth > 0 ? mHudWidth : mWidth);
-		point.y = area.top + MulDiv(point.y, area.bottom - area.top, mHudHeight > 0 ? mHudHeight : mHeight);
-		ClientToScreen(mWindowHandle, &point);
-
-		return point;
+		return NRemaster::Rendering::FitFrame(mWidth, mHeight, client.right, client.bottom, mVideoActive);
 	}
 
 	std::int32_t CDisplay::GetWindowOffsetX() const
@@ -1030,14 +738,22 @@ namespace NXSys2DApp
 		}
 
 		if (!ResizeTarget())
+		{
+
 			return;
+		}
 
-		const int frameWidth = mVideoActive ? mVideoFrame->GetRectangle().width : mWidth;
-		const int frameHeight = mVideoActive ? mVideoFrame->GetRectangle().height : mHeight;
+		Render(CurrentFrame(), static_cast<int>(graphics.targetWidth), static_cast<int>(graphics.targetHeight));
+	}
 
+	bool CDisplay::Draw(const NRemaster::Rendering::SFrame& frame, const NRemaster::Rendering::SViewport& viewportArea)
+	{
+		auto& graphics = *mGraphics;
+		const int frameWidth = frame.world.width;
+		const int frameHeight = frame.world.height;
 		ID3D11ShaderResourceView* frameImage = nullptr;
 
-		if (mHardwareFrame && !mVideoActive)
+		if (mHardwareFrame && !frame.video)
 			frameImage = ConvertHardwareBitmap(mHardwareFrameBitmap, false);
 
 		const bool hardwareWorld = frameImage != nullptr;
@@ -1048,14 +764,13 @@ namespace NXSys2DApp
 		}
 		else
 		{
-			ResolveHardwareFrame();
-			mHardwareFrame = false;
-			const auto* framePixels = mVideoActive ? static_cast<const std::uint32_t*>(mVideoFrame->GetUnclippedPixelPtr(0, 0)) : mPixels;
+			UseSoftwareFrame();
+			const auto* framePixels = frame.world.pixels;
 
 			if (graphics.frameWidth != static_cast<UINT>(frameWidth) || graphics.frameHeight != static_cast<UINT>(frameHeight) || graphics.image == nullptr)
 			{
 				if (!CreateFrameTexture())
-					return;
+					return false;
 			}
 
 			ID3D11ShaderResourceView* empty = nullptr;
@@ -1063,20 +778,20 @@ namespace NXSys2DApp
 			D3D11_MAPPED_SUBRESOURCE mapped{ };
 
 			if (!CheckGraphics(graphics.context->Map(graphics.texture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-				return;
+				return false;
 
 			for (int row = 0; row < frameHeight; ++row)
 			{
-				std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, framePixels + static_cast<std::size_t>(row) * frameWidth, static_cast<std::size_t>(frameWidth) * 4);
+				std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, framePixels + static_cast<std::size_t>(row) * frame.world.pitch, static_cast<std::size_t>(frameWidth) * 4);
 			}
 
 			graphics.context->Unmap(graphics.texture, 0);
 			frameImage = graphics.image;
 		}
 
-		const bool showHud = !mVideoActive && mPresentHud && mHudBitmap != nullptr;
+		const bool showHud = frame.hud.pixels != nullptr;
 		auto* hudImage = showHud ? ConvertHardwareBitmap(mHudBitmap, true) : nullptr;
-		const RECT area = GetPresentationRectangle();
+		const RECT area{ viewportArea.x, viewportArea.y, viewportArea.x + viewportArea.width, viewportArea.y + viewportArea.height };
 		const D3D11_VIEWPORT viewport{ static_cast<float>(area.left), static_cast<float>(area.top), static_cast<float>(area.right - area.left), static_cast<float>(area.bottom - area.top), 0, 1 };
 		constexpr float black[4] = { 0, 0, 0, 1 };
 		graphics.context->ClearRenderTargetView(graphics.target, black);
@@ -1090,15 +805,15 @@ namespace NXSys2DApp
 		const LONG outputHeight = area.bottom - area.top;
 		// Fractional nearest-neighbor scaling gives glyphs uneven pixel widths.
 		// Keep exact integer enlargement sharp; interpolate all other scale factors.
-		const bool integerScale = outputWidth % mWidth == 0 && outputHeight % mHeight == 0 && outputWidth / mWidth == outputHeight / mHeight;
-		ID3D11SamplerState* sampler = !mVideoActive && integerScale ? graphics.pointSampler : graphics.linearSampler;
+		const bool integerScale = viewportArea.IntegerScale(frameWidth, frameHeight);
+		ID3D11SamplerState* sampler = !frame.video && integerScale ? graphics.pointSampler : graphics.linearSampler;
 		graphics.context->PSSetSamplers(0, 1, &sampler);
 		graphics.context->Draw(3, 0);
 
-		if (showHud && !DrawHud(hudImage))
+		if (showHud && !DrawHud(hudImage, frame.hud, viewportArea))
 		{
 
-			return;
+			return false;
 		}
 
 		graphics.diagnosticHardwareHudFrames += hudImage != nullptr;
@@ -1136,6 +851,15 @@ namespace NXSys2DApp
 			CheckGraphics(result);
 			ReleaseGraphics();
 		}
+
+		return SUCCEEDED(result);
+	}
+
+	// A screenshot only needs a readback. A software draw also takes over presentation.
+	void CDisplay::UseSoftwareFrame()
+	{
+		ResolveHardwareFrame();
+		mHardwareFrame = false;
 	}
 
 	void CDisplay::ResolveHardwareFrame() const
@@ -1231,7 +955,7 @@ namespace NXSys2DApp
 		return surface.image;
 	}
 
-	bool CDisplay::DrawHud(ID3D11ShaderResourceView* image)
+	bool CDisplay::DrawHud(ID3D11ShaderResourceView* image, const NRemaster::Rendering::SPlane& hud, const NRemaster::Rendering::SViewport& area)
 	{
 		auto& graphics = *mGraphics;
 		ID3D11ShaderResourceView* empty = nullptr;
@@ -1241,13 +965,13 @@ namespace NXSys2DApp
 		{
 			NRemaster::Rendering::FlushHardwareSprites(mHudBitmap, "hud_present");
 
-			if (graphics.hudWidth != static_cast<UINT>(mHudWidth) || graphics.hudHeight != static_cast<UINT>(mHudHeight) || graphics.hudImage == nullptr)
+			if (graphics.hudWidth != static_cast<UINT>(hud.width) || graphics.hudHeight != static_cast<UINT>(hud.height) || graphics.hudImage == nullptr)
 			{
 				Release(graphics.hudImage);
 				Release(graphics.hudTexture);
 				D3D11_TEXTURE2D_DESC description{ };
-				description.Width = mHudWidth;
-				description.Height = mHudHeight;
+				description.Width = hud.width;
+				description.Height = hud.height;
 				description.MipLevels = description.ArraySize = 1;
 				description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 				description.SampleDesc.Count = 1;
@@ -1261,8 +985,8 @@ namespace NXSys2DApp
 				if (!CheckGraphics(graphics.device->CreateShaderResourceView(graphics.hudTexture, nullptr, &graphics.hudImage)))
 					return false;
 
-				graphics.hudWidth = mHudWidth;
-				graphics.hudHeight = mHudHeight;
+				graphics.hudWidth = hud.width;
+				graphics.hudHeight = hud.height;
 			}
 
 			D3D11_MAPPED_SUBRESOURCE mapped{ };
@@ -1270,19 +994,16 @@ namespace NXSys2DApp
 			if (!CheckGraphics(graphics.context->Map(graphics.hudTexture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 				return false;
 
-			for (int row = 0; row < mHudHeight; ++row)
+			for (int row = 0; row < hud.height; ++row)
 			{
-				std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, mHudBitmap->mTrueColorMemory + static_cast<std::size_t>(row) * mHudBitmap->mRowPixelCount, static_cast<std::size_t>(mHudWidth) * 4);
+				std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, hud.pixels + static_cast<std::size_t>(row) * hud.pitch, static_cast<std::size_t>(hud.width) * 4);
 			}
 
 			graphics.context->Unmap(graphics.hudTexture, 0);
 			image = graphics.hudImage;
 		}
 
-		const RECT area = GetPresentationRectangle();
-		const LONG width = area.right - area.left;
-		const LONG height = area.bottom - area.top;
-		const bool integerScale = width % mHudWidth == 0 && height % mHudHeight == 0 && width / mHudWidth == height / mHudHeight;
+		const bool integerScale = area.IntegerScale(hud.width, hud.height);
 		ID3D11SamplerState* sampler = integerScale ? graphics.pointSampler : graphics.linearSampler;
 		graphics.context->PSSetSamplers(0, 1, &sampler);
 		graphics.context->PSSetShader(graphics.hudShader, nullptr, 0);
@@ -1331,108 +1052,5 @@ namespace NXSys2DApp
 		graphics.context->Draw(3, 0);
 		ID3D11ShaderResourceView* empty = nullptr;
 		graphics.context->PSSetShaderResources(0, 1, &empty);
-	}
-
-	// Replaces Windows 0047B9CE..0047C21E; bitmap origin does not affect placement.
-	void CDisplay::BitmapToScreen(NXBasics::CBitmap* bitmap, std::int32_t x, std::int32_t y)
-	{
-		if (bitmap == nullptr || mPixels == nullptr)
-			return;
-
-		if (IsHudBitmap(bitmap))
-			return;
-
-		mVideoActive = false;
-		// Loading screens can still update after the next desktop has been created.
-		mPresentHud = bitmap == mWorldComposition;
-
-		if (bitmap == mWorldComposition && x == 0 && y == 0 && CaptureHardwareFrame(bitmap))
-			return;
-
-		ResolveHardwareFrame();
-		mHardwareFrame = false;
-		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
-		const int left = (std::max)(0, x);
-		const int top = (std::max)(0, y);
-		const int right = static_cast<int>((std::min)(static_cast<std::int64_t>(mWidth), static_cast<std::int64_t>(x) + bitmap->mRectangle.width));
-		const int bottom = static_cast<int>((std::min)(static_cast<std::int64_t>(mHeight), static_cast<std::int64_t>(y) + bitmap->mRectangle.height));
-
-		if (right <= left || bottom <= top)
-			return;
-
-		const auto* palette = bitmap->mBytesPerPixel == 1 ? bitmap->GetTrueColorTablePtr() : nullptr;
-		const auto* conversion = bitmap->mBytesPerPixel == 2 ? NXBasics::g16BitPixelConverter->GetTrueColorConvertTablePtr() : nullptr;
-
-		if ((bitmap->mBytesPerPixel == 1 && palette == nullptr) || (bitmap->mBytesPerPixel == 2 && conversion == nullptr))
-		{
-
-			return;
-		}
-
-		for (int row = top; row < bottom; ++row)
-		{
-			const std::size_t source = static_cast<std::size_t>(row - y) * bitmap->mRowPixelCount + left - x;
-			auto* destination = mPixels + static_cast<std::size_t>(row) * mWidth + left;
-
-			if (bitmap->mBytesPerPixel == 4)
-			{
-				std::memcpy(destination, bitmap->mTrueColorMemory + source, (right - left) * sizeof(std::uint32_t));
-			}
-			else
-			{
-				for (int column = 0; column < right - left; ++column)
-				{
-					if (palette != nullptr)
-					{
-						destination[column] = palette[bitmap->mRawMemory[source + column]];
-					}
-					else if (conversion != nullptr)
-					{
-						destination[column] = conversion[bitmap->mHighColorMemory[source + column]];
-					}
-				}
-			}
-		}
-	}
-
-	// Legacy MPEG decoding is isolated from window presentation and monitor modes.
-	bool CDisplay::VideoFrameToScreen(const void* pixels, LONG pitch, std::int32_t width, std::int32_t height, std::uint32_t bits, std::uint32_t redMask, std::uint32_t greenMask, std::uint32_t blueMask)
-	{
-		if (mPixels == nullptr || pixels == nullptr || !IsSupportedMode(width, height, 32) || (bits != 16 && bits != 24 && bits != 32) || redMask == 0 || greenMask == 0 || blueMask == 0)
-			return false;
-
-		ResolveHardwareFrame();
-		mHardwareFrame = false;
-
-		if (mVideoFrame == nullptr || mVideoFrame->GetRectangle().width != width || mVideoFrame->GetRectangle().height != height)
-		{
-			void* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CBitmap));
-
-			if (memory == nullptr)
-				return false;
-
-			auto* frame = ::new (memory) NXBasics::CBitmap(width, height, 2);
-			delete mVideoFrame;
-			mVideoFrame = frame;
-		}
-		// Keep decoded pixels at their source size; the GPU performs one filtered
-		// enlargement instead of baking a nearest-neighbor copy into the game frame.
-
-		for (int row = 0; row < height; ++row)
-		{
-			const auto* source = static_cast<const std::uint8_t*>(pixels) + static_cast<std::ptrdiff_t>(row) * pitch;
-			auto* destination = static_cast<std::uint32_t*>(mVideoFrame->GetUnclippedPixelPtr(0, row));
-
-			for (int column = 0; column < width; ++column)
-			{
-				std::uint32_t pixel = 0;
-				std::memcpy(&pixel, source + column * (bits / 8), bits / 8);
-				destination[column] = (ExtractChannel(pixel, redMask) << 16) | (ExtractChannel(pixel, greenMask) << 8) | ExtractChannel(pixel, blueMask);
-			}
-		}
-
-		mVideoActive = true;
-
-		return true;
 	}
 }

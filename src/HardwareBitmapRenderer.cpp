@@ -1,6 +1,5 @@
 #include "HardwareBitmapRenderer.h"
 #include "HardwareSpriteRenderer.h"
-#include "C2LifetimeAccess.h"
 #include "MasterPropertyManager.h"
 #include "RemasterLog.h"
 #include "RendererFrameProfile.h"
@@ -25,7 +24,6 @@ namespace NRemaster::Rendering
 	namespace
 	{
 		using Microsoft::WRL::ComPtr;
-		using NC2Lifetime::Read;
 		using namespace NXBasics;
 		constexpr std::size_t MinimumSurfaceLimit = 128u * 1024u * 1024u;
 		constexpr std::size_t MaximumSurfaceLimit = 256u * 1024u * 1024u;
@@ -195,14 +193,12 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (bitmap == nullptr || (!allowHud && NXSys2DApp::IsRemasterHudBitmap(bitmap)))
 				return false;
 
-			const auto depth = Read<UINT>(bitmap, BitmapOffset::Depth);
+			const auto depth = bitmap->GetDepth();
 
-			if (depth > 2 || (!allowNarrow && depth != 2))
+			if (depth < 0 || depth > 2 || (!allowNarrow && depth != 2))
 				return false;
 
 			const UINT pixelBytes = 1u << depth;
-			const auto pixelOffset = depth == 2 ? BitmapOffset::TrueColorMemory : depth == 1 ? BitmapOffset::HighColorMemory
-			                                                                                 : BitmapOffset::RawMemory;
 			const auto& rectangle = bitmap->GetRectangle();
 			std::int64_t x = 0, y = 0;
 			const CBitmap* root = bitmap;
@@ -219,14 +215,16 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || bounds.x != 0 || bounds.y != 0 || bounds.width <= 0 || bounds.height <= 0 || bounds.width > 16384 || bounds.height > 16384 || x < 0 || y < 0 || x + rectangle.width > bounds.width || y + rectangle.height > bounds.height)
 				return false;
 
-			const UINT pitch = static_cast<UINT>(bounds.width) * pixelBytes;
+			const UINT rowPixels = static_cast<UINT>(bounds.width);
+			const UINT pitch = rowPixels * pixelBytes;
 
-			if (Read<UINT>(root, BitmapOffset::Depth) != depth || Read<UINT>(root, BitmapOffset::RowPixelCount) != static_cast<UINT>(bounds.width) || Read<UINT>(bitmap, BitmapOffset::RowPixelCount) != static_cast<UINT>(bounds.width) || Read<UINT>(root, BitmapOffset::RowByteCount) != pitch || Read<UINT>(bitmap, BitmapOffset::RowByteCount) != pitch)
+			if (root->GetDepth() != depth || root->GetRowPixelCount() != rowPixels || bitmap->GetRowPixelCount() != rowPixels ||
+			    root->GetRowByteCount() != pitch || bitmap->GetRowByteCount() != pitch)
 				return false;
 
-			const auto* pixels = Read<const std::byte*>(root, pixelOffset);
+			const auto* pixels = root->GetStorageAddress();
 
-			if (pixels == nullptr || Read<const std::byte*>(bitmap, pixelOffset) != pixels + y * pitch + x * pixelBytes)
+			if (pixels == nullptr || bitmap->GetStorageAddress() != pixels + y * pitch + x * pixelBytes)
 				return false;
 
 			target.root = const_cast<CBitmap*>(root);
@@ -238,8 +236,8 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		bool StorageOverlaps(const SBitmapTarget& from, const SBitmapTarget& to)
 		{
-			const auto fromAddress = reinterpret_cast<std::uintptr_t>(from.root->GetUnclippedPixelPtr(0, 0));
-			const auto toAddress = reinterpret_cast<std::uintptr_t>(to.root->GetUnclippedPixelPtr(0, 0));
+			const auto fromAddress = reinterpret_cast<std::uintptr_t>(from.root->GetStorageAddress());
+			const auto toAddress = reinterpret_cast<std::uintptr_t>(to.root->GetStorageAddress());
 			const auto fromBytes = static_cast<std::size_t>(from.root->GetRectangle().width) * from.root->GetRectangle().height * from.pixelBytes;
 			const auto toBytes = static_cast<std::size_t>(to.root->GetRectangle().width) * to.root->GetRectangle().height * to.pixelBytes;
 
@@ -1474,8 +1472,6 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 	bool CBitmapRenderer::CanSnapshotTile(const CBitmap* source, const CBitmap* destination) const
 	{
-		// StorageOverlaps queries pixel addresses only. It must not request CPU access to the target.
-		CSoftwareScope scope;
 		SBitmapTarget from, to;
 
 		return mState->usable && Resolve(source, from, true, true) && Resolve(destination, to, false, true) && (from.pixelBytes == 1 || from.pixelBytes == 4) && !Tracks(source) && !StorageOverlaps(from, to);
@@ -1489,7 +1485,6 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 	bool CBitmapRenderer::CanSnapshotImage(const CBitmap* source, const CBitmap* destination, EBitmapImageMode mode) const
 	{
-		CSoftwareScope scope;
 		SBitmapTarget from, to;
 		const bool keyed = mode == EBitmapImageMode::ColourKeyed;
 

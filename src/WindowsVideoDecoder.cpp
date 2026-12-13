@@ -1,20 +1,18 @@
-#include "WindowsVideoPlayer.h"
-#include "BinkVideoDecoder.h"
-#include "GameProfile.h"
-#include "XFile.h"
+#include "VideoDecoder.h"
 #include "X2DApplication.h"
 #include "X2DDisplay.h"
 #include "XCrtFileAccess.h"
-#include <cstring>
-#include <memory>
+
+#include <Windows.h>
+#include <amstream.h>
+#include <ddraw.h>
+#include <ddstream.h>
+#include <cstddef>
+#include <cstdint>
 #include <new>
 
-namespace NWindowsVideo
+namespace NVideo
 {
-	// Native, nonserialized backend for the existing singleton owner.
-	static CVideoPlayer* gBinkOwner = nullptr;
-	static std::unique_ptr<CBinkVideoDecoder> gBink;
-
 	// Complete seven-GUID Windows region 004FC47C..004FC4EB.
 	static const GUID gFilterGraphInterface = { 0x56A868A9, 0x0AD4, 0x11CE, { 0xB0, 0x3A, 0, 0x20, 0xAF, 0x0B, 0xA7, 0x70 } };
 	static const GUID gDrawMediaStreamInterface = { 0xF4104FCE, 0x9A70, 0x11D0, { 0x8F, 0xDE, 0, 0xC0, 0x4F, 0xD9, 0x18, 0x9D } };
@@ -24,23 +22,52 @@ namespace NWindowsVideo
 	static const GUID gPrimaryAudioPurpose = { 0xA35FF56B, 0x9FDA, 0x11D0, { 0x8F, 0xDF, 0, 0xC0, 0x4F, 0xD9, 0x18, 0x9D } };
 	static const GUID gPrimaryVideoPurpose = { 0xA35FF56A, 0x9FDA, 0x11D0, { 0x8F, 0xDF, 0, 0xC0, 0x4F, 0xD9, 0x18, 0x9D } };
 
-	// Original function: FUN_00404452.
-	CVideoPlayer::CVideoPlayer()
+	// Preserve the original storage separately from the native decoder's virtual interface.
+	struct SMediaStream
 	{
-		sTheObjectPtr = this;
-		std::memset(this, 0, sizeof(*this));
-	}
+		IDirectDraw* mDirectDraw = nullptr;
+		IAMMultiMediaStream* mMultiMediaStream = nullptr;
+		IMediaStream* mMediaStream = nullptr;
+		IDirectDrawMediaStream* mDrawMediaStream = nullptr;
+		IDirectDrawSurface* mSurface = nullptr;
+		IDirectDrawStreamSample* mSample = nullptr;
+		RECT mSourceRectangle{ };
+		std::uint8_t mAvailable = 0;
+		std::uint8_t mPlaying = 0;
+		std::byte mPadding[2]{ };
+	};
 
-	// Original function: FUN_0040446c.
-	CVideoPlayer::~CVideoPlayer()
+	static_assert(sizeof(SMediaStream) == (sizeof(void*) == 8 ? 72 : 44));
+	static_assert(offsetof(SMediaStream, mSourceRectangle) == 6 * sizeof(void*));
+
+	class CWindowsVideoDecoder final : public IVideoDecoder, private SMediaStream
 	{
-		Stop();
-		Close();
-		sTheObjectPtr = nullptr;
+	  public:
+		~CWindowsVideoDecoder() override;
+		bool Open(const char* resolvedFile, bool enableAudio) override;
+		bool Start() override;
+		void Stop() override;
+
+		bool IsPlaying() const override
+		{
+
+			return mPlaying != 0;
+		}
+
+		bool Update(NXSys2DApp::CDisplay* display) override;
+
+	  private:
+		bool CheckAvailability();
+	};
+
+	std::unique_ptr<IVideoDecoder> CreateWindowsVideoDecoder()
+	{
+
+		return std::unique_ptr<IVideoDecoder>(new (std::nothrow) CWindowsVideoDecoder);
 	}
 
 	// Original function: FUN_004046da. Only S_OK accepts the probe.
-	bool CVideoPlayer::l_CheckAvailability()
+	bool CWindowsVideoDecoder::CheckAvailability()
 	{
 		if (FAILED(CoInitialize(nullptr)))
 			return false;
@@ -60,51 +87,19 @@ namespace NWindowsVideo
 		return false;
 	}
 
-	// Original function: FUN_00404484.
-	bool CVideoPlayer::Open(const char* fileName, bool enableAudio)
+	bool CWindowsVideoDecoder::Open(const char* resolvedFile, bool enableAudio)
 	{
-		Stop();
-		Close();
+		const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
 
-		if (fileName == nullptr)
+		if (!application || !CheckAvailability())
 			return false;
-
-		const char* extension = std::strrchr(fileName, '.');
-
-		if (NRemaster::gGameVariant == NRemaster::EGameVariant::Cultures2 && extension != nullptr && NXBasics::Runtime_CompareStringsIgnoreCase(extension, ".bik") == 0)
-		{
-			char resolvedFile[MAX_PATH];
-
-			if (!NXBasics::CFile::FileSystem_Tool_GetRealFilename(fileName, resolvedFile))
-				return false;
-
-			auto backend = std::unique_ptr<CBinkVideoDecoder>(new (std::nothrow) CBinkVideoDecoder());
-
-			if (!backend || !backend->Open(resolvedFile, enableAudio))
-				return false;
-
-			gBink = std::move(backend);
-			gBinkOwner = this;
-			return true;
-		}
-
-		if (!l_CheckAvailability())
-			return false;
-
-		char resolvedFile[MAX_PATH];
-
-		if (!NXBasics::CFile::FileSystem_Tool_GetRealFilename(fileName, resolvedFile))
-		{
-			Close();
-			return false;
-		}
 
 		IAMMultiMediaStream* stream = nullptr;
 		// Decoder-only DirectDraw object: no primary surface, exclusive mode or mode switch.
 		HRESULT result = DirectDrawCreate(nullptr, &mDirectDraw, nullptr);
 
 		if (SUCCEEDED(result))
-			result = mDirectDraw->SetCooperativeLevel(NXSys2DApp::CApplication::sTheObjectPtr->GetWindowHandle(), DDSCL_NORMAL);
+			result = mDirectDraw->SetCooperativeLevel(application->GetWindowHandle(), DDSCL_NORMAL);
 
 		if (SUCCEEDED(result))
 			result = CoCreateInstance(gMultiMediaStreamClass, nullptr, CLSCTX_INPROC_SERVER, gMultiMediaStreamInterface, reinterpret_cast<void**>(&stream));
@@ -125,7 +120,10 @@ namespace NWindowsVideo
 				stream->AddMediaStream(nullptr, &gPrimaryAudioPurpose, 1, nullptr);
 
 			WCHAR wideFile[MAX_PATH];
-			MultiByteToWideChar(CP_ACP, 0, resolvedFile, -1, wideFile, MAX_PATH);
+
+			if (!MultiByteToWideChar(CP_ACP, 0, resolvedFile, -1, wideFile, MAX_PATH))
+				return false;
+
 			result = stream->OpenFile(wideFile, 0);
 		}
 
@@ -147,8 +145,8 @@ namespace NWindowsVideo
 		{
 			// The shipped 640 x 480 intro contains a 640 x 400 picture with an
 			// encoded 40-row matte at each edge. The mission film uses all 480 rows.
-			const char* baseName = NXBasics::Runtime_FindLastCharacter(fileName, '\\');
-			baseName = baseName != nullptr ? baseName + 1 : fileName;
+			const char* baseName = NXBasics::Runtime_FindLastCharacter(resolvedFile, '\\');
+			baseName = baseName != nullptr ? baseName + 1 : resolvedFile;
 
 			if (NXBasics::Runtime_CompareStringsIgnoreCase(baseName, "intro.mpg") == 0 && mSourceRectangle.right - mSourceRectangle.left == 640 && mSourceRectangle.bottom - mSourceRectangle.top == 480)
 			{
@@ -157,121 +155,58 @@ namespace NWindowsVideo
 			}
 		}
 
-		if (SUCCEEDED(result))
-			return true;
-		// Remaster cleanup also releases partially opened decoder resources.
-		Close();
-		mAvailable = 0;
-
-		return false;
+		return SUCCEEDED(result);
 	}
 
-	// Original function: FUN_004045cb; remaster also stops playback and balances COM.
-	void CVideoPlayer::Close()
+	// Failed opens also release partially acquired interfaces before balancing COM.
+	CWindowsVideoDecoder::~CWindowsVideoDecoder()
 	{
 		Stop();
 
-		if (gBinkOwner == this)
-		{
-			gBink.reset();
-			gBinkOwner = nullptr;
-		}
-
-		mPlaying = 0;
-
-		if (mSurface != nullptr)
-		{
+		if (mSurface)
 			mSurface->Release();
-			mSurface = nullptr;
-		}
 
-		if (mSample != nullptr)
-		{
+		if (mSample)
 			mSample->Release();
-			mSample = nullptr;
-		}
 
-		if (mDrawMediaStream != nullptr)
-		{
+		if (mDrawMediaStream)
 			mDrawMediaStream->Release();
-			mDrawMediaStream = nullptr;
-		}
 
-		if (mMediaStream != nullptr)
-		{
+		if (mMediaStream)
 			mMediaStream->Release();
-			mMediaStream = nullptr;
-		}
 
-		if (mMultiMediaStream != nullptr)
-		{
+		if (mMultiMediaStream)
 			mMultiMediaStream->Release();
-			mMultiMediaStream = nullptr;
-		}
 
-		if (mDirectDraw != nullptr)
-		{
+		if (mDirectDraw)
 			mDirectDraw->Release();
-			mDirectDraw = nullptr;
-		}
 
-		if (mAvailable != 0)
+		if (mAvailable)
 			CoUninitialize();
-
-		mAvailable = 0;
 	}
 
-	// Original function: FUN_00404635; remaster rejects unavailable/failed streams.
-	void CVideoPlayer::Start()
+	bool CWindowsVideoDecoder::Start()
 	{
-		if (gBinkOwner == this && gBink)
-		{
-			mPlaying = gBink->Start() ? 1 : 0;
-
-			return;
-		}
-
-		if (mAvailable != 0 && mMultiMediaStream != nullptr)
-		{
-			if (SUCCEEDED(mMultiMediaStream->Seek(0)) && SUCCEEDED(mMultiMediaStream->SetState(STREAMSTATE_RUN)))
-				mPlaying = 1;
-		}
-	}
-
-	// Original function: FUN_0040465c.
-	void CVideoPlayer::Stop()
-	{
-		if (gBinkOwner == this && gBink)
-		{
-			gBink->Stop();
-			mPlaying = 0;
-
-			return;
-		}
-
-		if (mAvailable != 0 && mPlaying != 0)
-		{
-			mMultiMediaStream->SetState(STREAMSTATE_STOP);
-			mPlaying = 0;
-		}
-	}
-
-	// Original function: FUN_0040467c. Sample update requires exact S_OK.
-	bool CVideoPlayer::Update(NXSys2DApp::CDisplay* display)
-	{
-		if (gBinkOwner == this && gBink)
-		{
-			if (mPlaying == 0 || display == nullptr)
-				return false;
-
-			const bool updated = gBink->Update(display);
-			mPlaying = gBink->IsPlaying() ? 1 : 0;
-			return updated;
-		}
-
-		if (mAvailable == 0 || display == nullptr)
+		if (!mMultiMediaStream || FAILED(mMultiMediaStream->Seek(0)) ||
+		    FAILED(mMultiMediaStream->SetState(STREAMSTATE_RUN)))
 			return false;
 
+		mPlaying = 1;
+
+		return true;
+	}
+
+	void CWindowsVideoDecoder::Stop()
+	{
+		if (mPlaying)
+			mMultiMediaStream->SetState(STREAMSTATE_STOP);
+
+		mPlaying = 0;
+	}
+
+	// Original sample update requires exact S_OK.
+	bool CWindowsVideoDecoder::Update(NXSys2DApp::CDisplay* display)
+	{
 		if (mSample->Update(0, nullptr, nullptr, 0) != S_OK)
 		{
 			Stop();

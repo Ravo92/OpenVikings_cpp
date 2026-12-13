@@ -1,7 +1,13 @@
 #include "BinkVideoDecoder.h"
+#include "RemasterLog.h"
 #include "X2DDisplay.h"
-#include <Windows.h>
-#include <mmsystem.h>
+#include "platform/NativeFiles.h"
+#ifdef _WIN32
+#include "platform/VideoAudioWin32.h"
+#else
+#include "platform/VideoAudioSDL.h"
+#endif
+#include <chrono>
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -25,7 +31,7 @@ extern "C"
 }
 #pragma warning(pop)
 
-namespace NWindowsVideo
+namespace NVideo
 {
 	struct CBinkVideoDecoder::SPlayback
 	{
@@ -45,13 +51,6 @@ namespace NWindowsVideo
 			double time;
 		};
 
-		struct SAudioBuffer
-		{
-			WAVEHDR header{ };
-			std::vector<std::uint8_t> samples;
-			bool prepared = false;
-		};
-
 		AVFormatContext* format = nullptr;
 		AVCodecContext* video = nullptr;
 		AVCodecContext* audio = nullptr;
@@ -59,17 +58,15 @@ namespace NWindowsVideo
 		AVFrame* frame = nullptr;
 		SwsContext* scaler = nullptr;
 		SwrContext* resampler = nullptr;
-		HWAVEOUT wave = nullptr;
+		CVideoAudio sink;
 		std::deque<SVideoFrame> frames;
-		std::deque<std::unique_ptr<SAudioBuffer>> sound;
 		std::vector<std::uint8_t> pixels;
 		int videoIndex = -1, audioIndex = -1;
 		int sampleRate = 0, channels = 0;
 		int width = 0, height = 0;
 		double frameDuration = 0, nextFrameTime = 0, videoEnd = 0;
-		LARGE_INTEGER frequency{ }, lastTick{ };
+		std::chrono::steady_clock::time_point lastTick{ };
 		double clockTime = 0;
-		std::size_t queuedAudioBytes = 0;
 		bool playing = false, eof = false, started = false;
 		static constexpr double DecodeAheadSeconds = 0.25;
 		static constexpr std::size_t MaxQueuedFrames = 32;
@@ -77,7 +74,6 @@ namespace NWindowsVideo
 
 		~SPlayback()
 		{
-			CloseAudio();
 			swr_free(&resampler);
 			sws_freeContext(scaler);
 			av_frame_free(&frame);
@@ -85,31 +81,6 @@ namespace NWindowsVideo
 			avcodec_free_context(&audio);
 			avcodec_free_context(&video);
 			avformat_close_input(&format);
-		}
-
-		void ClearSound()
-		{
-			if (wave != nullptr)
-				waveOutReset(wave);
-
-			for (auto& buffer : sound)
-			{
-				if (buffer->prepared)
-					waveOutUnprepareHeader(wave, &buffer->header, sizeof(WAVEHDR));
-			}
-
-			sound.clear();
-			queuedAudioBytes = 0;
-		}
-
-		void CloseAudio()
-		{
-			ClearSound();
-
-			if (wave != nullptr)
-				waveOutClose(wave);
-
-			wave = nullptr;
 		}
 
 		bool OpenCodec(int index, AVCodecContext*& context)
@@ -159,42 +130,14 @@ namespace NWindowsVideo
 				return;
 			}
 
-			WAVEFORMATEX pcm{ };
-			pcm.wFormatTag = WAVE_FORMAT_PCM;
-			pcm.nChannels = static_cast<WORD>(channels);
-			pcm.nSamplesPerSec = static_cast<DWORD>(sampleRate);
-			pcm.wBitsPerSample = 16;
-			pcm.nBlockAlign = static_cast<WORD>(channels * 2);
-			pcm.nAvgBytesPerSec = pcm.nSamplesPerSec * pcm.nBlockAlign;
-
-			if (waveOutOpen(&wave, WAVE_MAPPER, &pcm, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
-				wave = nullptr;
-
-			if (wave != nullptr && waveOutPause(wave) != MMSYSERR_NOERROR)
-				CloseAudio();
+			sink.Open(sampleRate, channels);
 		}
 
 		bool Open(const char* fileName, bool enableAudio)
 		{
-			// The file resolver returns ACP paths; libavformat expects UTF-8 on Windows.
-			const int count = MultiByteToWideChar(CP_ACP, 0, fileName, -1, nullptr, 0);
+			const auto utf8 = NXBasics::NativePath(fileName).u8string();
 
-			if (count <= 0)
-				return false;
-
-			std::vector<wchar_t> wide(static_cast<std::size_t>(count));
-
-			if (MultiByteToWideChar(CP_ACP, 0, fileName, -1, wide.data(), count) == 0)
-				return false;
-
-			const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), -1, nullptr, 0, nullptr, nullptr);
-
-			if (bytes <= 0)
-				return false;
-
-			std::string utf8(static_cast<std::size_t>(bytes), '\0');
-
-			if (WideCharToMultiByte(CP_UTF8, 0, wide.data(), -1, utf8.data(), bytes, nullptr, nullptr) == 0)
+			if (utf8.empty())
 				return false;
 
 			const AVInputFormat* bink = av_find_input_format("bink");
@@ -232,43 +175,30 @@ namespace NWindowsVideo
 			packet = av_packet_alloc();
 			frame = av_frame_alloc();
 
-			if (packet == nullptr || frame == nullptr || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+			if (packet == nullptr || frame == nullptr)
 				return false;
 
 			if (enableAudio)
 			{
 				OpenAudio();
 
-				if (wave == nullptr)
+				if (!sink.Active())
 				{
 					audioIndex = -1;
 					swr_free(&resampler);
 					avcodec_free_context(&audio);
-					OutputDebugStringA("OpenVikings: Bink audio unavailable; playing silently.\n");
+					NRemaster::Logging::ReportError("OpenVikings: Bink audio unavailable; playing silently.\n");
 				}
 			}
 
 			return true;
 		}
 
-		void ReapSound()
-		{
-			while (!sound.empty() && (sound.front()->header.dwFlags & WHDR_DONE) != 0)
-			{
-				if (waveOutUnprepareHeader(wave, &sound.front()->header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
-					break;
-
-				queuedAudioBytes -= sound.front()->header.dwBufferLength;
-				sound.pop_front();
-			}
-		}
-
 		bool QueueAudio(const AVFrame* decoded)
 		{
-			ReapSound();
 			// Bound corrupt/interleaved inputs rather than growing PCM queues indefinitely.
 
-			if (sound.size() >= 128 || decoded->nb_samples <= 0 || decoded->sample_rate != sampleRate || av_channel_layout_compare(&decoded->ch_layout, &audio->ch_layout) != 0 || decoded->format != audio->sample_fmt)
+			if (decoded->nb_samples <= 0 || decoded->sample_rate != sampleRate || av_channel_layout_compare(&decoded->ch_layout, &audio->ch_layout) != 0 || decoded->format != audio->sample_fmt)
 				return false;
 
 			const int capacity = swr_get_out_samples(resampler, decoded->nb_samples);
@@ -276,9 +206,8 @@ namespace NWindowsVideo
 			if (capacity <= 0 || capacity > sampleRate * 2)
 				return false;
 
-			auto buffer = std::make_unique<SAudioBuffer>();
-			buffer->samples.resize(static_cast<std::size_t>(capacity) * channels * 2);
-			std::uint8_t* output[] = { buffer->samples.data() };
+			std::vector<std::uint8_t> samples(static_cast<std::size_t>(capacity) * channels * 2);
+			std::uint8_t* output[] = { samples.data() };
 			const std::uint8_t* input[8]{ };
 			const int planes = av_sample_fmt_is_planar(audio->sample_fmt) ? audio->ch_layout.nb_channels : 1;
 
@@ -295,25 +224,7 @@ namespace NWindowsVideo
 			if (count == 0)
 				return true;
 
-			buffer->header.lpData = reinterpret_cast<LPSTR>(buffer->samples.data());
-			buffer->header.dwBufferLength = static_cast<DWORD>(count * channels * 2);
-
-			if (queuedAudioBytes + buffer->header.dwBufferLength > static_cast<std::size_t>(sampleRate) * channels * 4)
-				return false;
-			// Publish stable ownership before exposing the buffer to the Windows device.
-			sound.push_back(std::move(buffer));
-			auto& queued = *sound.back();
-
-			if (waveOutPrepareHeader(wave, &queued.header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
-			{
-				sound.pop_back();
-				return false;
-			}
-
-			queued.prepared = true;
-			queuedAudioBytes += queued.header.dwBufferLength;
-
-			return waveOutWrite(wave, &queued.header, sizeof(WAVEHDR)) == MMSYSERR_NOERROR;
+			return sink.Queue(std::move(samples), count * channels * 2);
 		}
 
 		bool Receive(AVCodecContext* codec)
@@ -410,7 +321,7 @@ namespace NWindowsVideo
 				if (result == AVERROR_EOF)
 				{
 					eof = true;
-					return Submit(video, nullptr) && (wave == nullptr || Submit(audio, nullptr));
+					return Submit(video, nullptr) && (!sink.Active() || Submit(audio, nullptr)) && sink.Finish();
 				}
 
 				if (result < 0)
@@ -422,7 +333,7 @@ namespace NWindowsVideo
 				{
 					decoded = Submit(video, packet);
 				}
-				else if (packet->stream_index == audioIndex && wave != nullptr)
+				else if (packet->stream_index == audioIndex && sink.Active())
 				{
 					decoded = Submit(audio, packet);
 				}
@@ -439,7 +350,7 @@ namespace NWindowsVideo
 		bool Start()
 		{
 			playing = false;
-			ClearSound();
+			sink.Reset();
 			frames.clear();
 
 			if (started && av_seek_frame(format, videoIndex, 0, AVSEEK_FLAG_BACKWARD) < 0)
@@ -463,16 +374,16 @@ namespace NWindowsVideo
 			nextFrameTime = 0;
 			videoEnd = 0;
 
-			if (wave != nullptr && waveOutPause(wave) != MMSYSERR_NOERROR)
+			if (!sink.Pause())
 				return false;
 
 			if (!Pump(0) || frames.empty())
 				return false;
 
 			clockTime = 0;
-			QueryPerformanceCounter(&lastTick);
+			lastTick = std::chrono::steady_clock::now();
 
-			if (wave != nullptr && waveOutRestart(wave) != MMSYSERR_NOERROR)
+			if (!sink.Resume())
 				return false;
 
 			playing = true;
@@ -484,8 +395,7 @@ namespace NWindowsVideo
 		{
 			playing = false;
 
-			if (wave != nullptr)
-				waveOutPause(wave);
+			sink.Pause();
 		}
 
 		bool Update(NXSys2DApp::CDisplay* display)
@@ -493,34 +403,9 @@ namespace NWindowsVideo
 			if (!playing || display == nullptr)
 				return false;
 
-			LARGE_INTEGER now{ };
-			QueryPerformanceCounter(&now);
-			ReapSound();
-			double time = clockTime + static_cast<double>(now.QuadPart - lastTick.QuadPart) / static_cast<double>(frequency.QuadPart);
-
-			if (wave != nullptr && !sound.empty())
-			{
-				// Device progress keeps the picture synchronized through slow decode/update calls.
-				MMTIME position{ };
-				position.wType = TIME_SAMPLES;
-
-				if (waveOutGetPosition(wave, &position, sizeof(position)) == MMSYSERR_NOERROR)
-				{
-					if (position.wType == TIME_SAMPLES)
-					{
-						time = static_cast<double>(position.u.sample) / sampleRate;
-					}
-					else if (position.wType == TIME_BYTES)
-					{
-						time = static_cast<double>(position.u.cb) / (sampleRate * channels * 2);
-					}
-					else if (position.wType == TIME_MS)
-					{
-						time = static_cast<double>(position.u.ms) / 1000;
-					}
-				}
-			}
-
+			const auto now = std::chrono::steady_clock::now();
+			double time = clockTime + std::chrono::duration<double>(now - lastTick).count();
+			time = sink.Position(time);
 			time = (std::max)(clockTime, time);
 			clockTime = time;
 			lastTick = now;
@@ -554,7 +439,7 @@ namespace NWindowsVideo
 			}
 			// Retain the final frame for its full interval and let queued audio finish.
 
-			if (eof && frames.empty() && sound.empty() && time >= videoEnd)
+			if (eof && frames.empty() && sink.Empty() && time >= videoEnd)
 				Stop();
 
 			return true;
@@ -621,7 +506,7 @@ namespace NWindowsVideo
 		{
 		}
 
-		OutputDebugStringA("OpenVikings: Bink playback stopped after a decode/output failure.\n");
+		NRemaster::Logging::ReportError("OpenVikings: Bink playback stopped after a decode/output failure.\n");
 		Stop();
 
 		return false;

@@ -46,7 +46,7 @@ namespace NRemaster::GameSetup::Skirmish
 		{
 			for (std::uint32_t slot = 0; slot < 20; ++slot)
 			{
-				if (Read<std::uint32_t>(&gui, Row(slot) + 4) == 1)
+				if (gui.lobbyData.players[slot].type == 1)
 					return slot;
 			}
 
@@ -55,7 +55,7 @@ namespace NRemaster::GameSetup::Skirmish
 
 		std::uint32_t DefaultPlayerColor(const CGuiManager& gui, std::uint32_t slot, std::uint32_t kind)
 		{
-			if (Read<std::uint8_t>(&gui, NC2Layout::MainMenuManagerOffset::FixedPlayerColors) != 0)
+			if (gui.lobbyData.fixedPlayerColors != 0)
 			{
 				const auto color = GetMapPlayerColor(slot);
 
@@ -74,9 +74,9 @@ namespace NRemaster::GameSetup::Skirmish
 
 				for (std::uint32_t other = 0; other < 20; ++other)
 				{
-					const auto type = Read<std::uint32_t>(&gui, Row(other) + 4);
+					const auto type = gui.lobbyData.players[other].type;
 
-					if (other != slot && Allowed(gui, other) != 0 && (type == 1 || type == 2) && Read<std::uint32_t>(&gui, Row(other) + 12) == color)
+					if (other != slot && Allowed(gui, other) != 0 && (type == 1 || type == 2) && gui.lobbyData.players[other].color == color)
 					{
 						used = true;
 						break;
@@ -94,34 +94,34 @@ namespace NRemaster::GameSetup::Skirmish
 
 		void AssignDefaultColors(CGuiManager& gui)
 		{
-			const bool fixed = Read<std::uint8_t>(&gui, NC2Layout::MainMenuManagerOffset::FixedPlayerColors) != 0;
+			const bool fixed = gui.lobbyData.fixedPlayerColors != 0;
 
 			for (std::uint32_t slot = 0; slot < 20; ++slot)
 			{
 				if (fixed || Allowed(gui, slot) != 0)
-					Write<std::uint32_t>(&gui, Row(slot) + 12, UINT32_MAX);
+					gui.lobbyData.players[slot].color = UINT32_MAX;
 			}
 
 			const auto human = HumanSlot(gui);
 
 			if (human < 20)
-				Write(&gui, Row(human) + 12, DefaultPlayerColor(gui, human, 1));
+				gui.lobbyData.players[human].color = DefaultPlayerColor(gui, human, 1);
 
 			for (std::uint32_t pass = 0; pass < 2; ++pass)
 			{
 				for (std::uint32_t slot = 0; slot < 20; ++slot)
 				{
-					if (Read<std::uint32_t>(&gui, Row(slot) + 4) != 2 || (!fixed && Allowed(gui, slot) == 0) || AreMapPlayersHostile(human, slot) != (pass == 0))
+					if (gui.lobbyData.players[slot].type != 2 || (!fixed && Allowed(gui, slot) == 0) || AreMapPlayersHostile(human, slot) != (pass == 0))
 						continue;
 
-					Write(&gui, Row(slot) + 12, DefaultPlayerColor(gui, slot, 2));
+					gui.lobbyData.players[slot].color = DefaultPlayerColor(gui, slot, 2);
 				}
 			}
 
 			for (std::uint32_t slot = 0; slot < 20; ++slot)
 			{
-				if (Read<std::uint32_t>(&gui, Row(slot) + 12) == UINT32_MAX)
-					Write(&gui, Row(slot) + 12, fixed ? DefaultPlayerColor(gui, slot, 0) : 0u);
+				if (gui.lobbyData.players[slot].color == UINT32_MAX)
+					gui.lobbyData.players[slot].color = fixed ? DefaultPlayerColor(gui, slot, 0) : 0u;
 			}
 		}
 
@@ -155,7 +155,7 @@ namespace NRemaster::GameSetup::Skirmish
 
 		const char* LocalStartError(const CGuiManager& gui)
 		{
-			const auto* map = NC2Logic::gCleanMapsManager == nullptr ? nullptr : NC2Logic::gCleanMapsManager->CleanMapList_GetInfoPtrByGuid(Read<NC2Logic::SCleanMapGuid>(gui.lobbyData, NC2Layout::MenuLobbyOffset::MapGuid));
+			const auto* map = NC2Logic::gCleanMapsManager == nullptr ? nullptr : NC2Logic::gCleanMapsManager->CleanMapList_GetInfoPtrByGuid(gui.lobbyData.mapGuid);
 
 			if (map == nullptr || !IsSkirmishMap(*map))
 				return MenuText("Select a skirmish map.", "Eine Gefechtskarte auswählen.");
@@ -164,7 +164,7 @@ namespace NRemaster::GameSetup::Skirmish
 
 			for (std::uint32_t slot = 0; slot < 20; ++slot)
 			{
-				const auto flags = Allowed(gui, slot), kind = Read<std::uint32_t>(&gui, Row(slot) + 4);
+				const auto flags = Allowed(gui, slot), kind = gui.lobbyData.players[slot].type;
 
 				if (kind == 1)
 					++humans;
@@ -195,7 +195,7 @@ namespace NRemaster::GameSetup::Skirmish
 				return;
 			}
 
-			const auto selected = Read<NC2Logic::SCleanMapGuid>(gui.lobbyData, NC2Layout::MenuLobbyOffset::MapGuid);
+			const auto selected = gui.lobbyData.mapGuid;
 			NXBasics::CListBase::Iterator iterator(NC2Logic::gCleanMapsManager->mMaps);
 			std::uint32_t index = 0;
 			std::int32_t selectedY = 0;
@@ -241,26 +241,11 @@ namespace NRemaster::GameSetup::Skirmish
 			if (!previewAttempted && map != nullptr)
 			{
 				previewAttempted = true;
-				void* archive = nullptr;
-
-				if (map->userMap != 0)
-				{
-					void* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::SArchiveState), 1);
-
-					if (memory != nullptr)
-					{
-						archive = NXBasics::Archive_Initialize(memory, map->archiveFilename);
-						NXBasics::CFile::FileSystem_FileLibrary_Add(archive);
-					}
-				}
-
+				const auto archive = NXBasics::MountArchive(map->userMap ? map->archiveFilename : nullptr);
 				const std::string filename = std::string(map->mapRoot) + "minimap\\minimap.pcx";
 
-				if (NXBasics::CFile::FileSystem_Tool_FileExists(filename.c_str(), false))
+				if ((!map->userMap || archive) && NXBasics::CFile::FileSystem_Tool_FileExists(filename.c_str(), false))
 					localPreview = std::make_unique<NXBasics::CPicture>(filename.c_str());
-
-				if (archive != nullptr)
-					NXBasics::CFile::FileSystem_FileLibrary_Remove(archive);
 
 				if (localPreview != nullptr && localPreview->GetBitmap() != nullptr)
 					previewContent = FindPreviewContent(*localPreview->GetBitmap());
@@ -334,7 +319,7 @@ namespace NRemaster::GameSetup::Skirmish
 	void Init(CGuiManager& gui)
 	{
 		GameSetup::Reset();
-		std::memset(gui.lobbyData, 0, sizeof(gui.lobbyData));
+		gui.lobbyData = { };
 		gui.lobbyValue = 0;
 
 		if (NC2Logic::gCleanMapsManager == nullptr)
@@ -369,7 +354,7 @@ namespace NRemaster::GameSetup::Skirmish
 		const auto slotsX = left + mapWidth + 14 + (wide ? previewWidth + 14 : 0);
 		const auto slotsWidth = left + bodyWidth - slotsX;
 		Label(gui, { left, half - 245, 500, 22 }, MenuText("Skirmish", "Gefecht"));
-		const auto* map = NC2Logic::gCleanMapsManager == nullptr ? nullptr : NC2Logic::gCleanMapsManager->CleanMapList_GetInfoPtrByGuid(Read<NC2Logic::SCleanMapGuid>(gui.lobbyData, NC2Layout::MenuLobbyOffset::MapGuid));
+		const auto* map = NC2Logic::gCleanMapsManager == nullptr ? nullptr : NC2Logic::gCleanMapsManager->CleanMapList_GetInfoPtrByGuid(gui.lobbyData.mapGuid);
 		MapList(gui, { left, top, mapWidth, wide ? bodyHeight : 126 }, owner);
 		MapPreview(gui, { wide ? left + mapWidth + 14 : left + (mapWidth - previewWidth) / 2, wide ? top : top + 138, previewWidth, previewHeight }, map);
 		MapDescription(gui, { wide ? left + mapWidth + 14 : left, top + descriptionTop, wide ? previewWidth : mapWidth, bodyHeight - descriptionTop }, map);
@@ -380,10 +365,10 @@ namespace NRemaster::GameSetup::Skirmish
 
 		for (std::uint32_t difficulty = 0; difficulty < 3; ++difficulty)
 		{
-			Button(gui, { slotsX + 8 + static_cast<std::int32_t>(difficulty) * (difficultyWidth + 6), top + 352, difficultyWidth, 24 }, DifficultyName(difficulty), nullptr, LocalDifficulty, difficulty, owner, true, Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::LobbyDifficulty) == difficulty);
+			Button(gui, { slotsX + 8 + static_cast<std::int32_t>(difficulty) * (difficultyWidth + 6), top + 352, difficultyWidth, 24 }, DifficultyName(difficulty), nullptr, LocalDifficulty, difficulty, owner, true, gui.lobbyData.difficulty == difficulty);
 		}
 
-		const bool fixedColors = Read<std::uint8_t>(&gui, NC2Layout::MainMenuManagerOffset::FixedPlayerColors) != 0;
+		const bool fixedColors = gui.lobbyData.fixedPlayerColors != 0;
 		Label(gui, { slotsX + 8, top + 384, slotsWidth - 16, 22 }, fixedColors ? MenuText("Colors fixed by the map.", "Farben durch Karte vorgegeben.") : MenuText("Click a color to change it.", "Farbe zum Ändern anklicken."));
 		const auto* error = LocalStartError(gui);
 
@@ -401,23 +386,23 @@ namespace NRemaster::GameSetup::Skirmish
 		if (slot >= 20 || kind > 2 || (Allowed(gui, slot) & (1u << kind)) == 0)
 			return;
 
-		const auto oldKind = Read<std::uint32_t>(&gui, Row(slot) + 4);
+		const auto oldKind = gui.lobbyData.players[slot].type;
 
 		if (kind == 1)
 			for (std::uint32_t old = 0; old < 20; ++old)
 			{
-				if (old != slot && Read<std::uint32_t>(&gui, Row(old) + 4) == 1)
+				if (old != slot && gui.lobbyData.players[old].type == 1)
 				{
-					Write<std::uint32_t>(&gui, Row(old), 0);
-					Write<std::uint32_t>(&gui, Row(old) + 4, (Allowed(gui, old) & 4) != 0 ? 2 : 0);
+					gui.lobbyData.players[old].networkPlayerId = 0;
+					gui.lobbyData.players[old].type = (Allowed(gui, old) & 4) != 0 ? 2 : 0;
 				}
 			}
 
 		if (kind != 0 && oldKind == 0)
-			Write(&gui, Row(slot) + 12, DefaultPlayerColor(gui, slot, kind));
+			gui.lobbyData.players[slot].color = DefaultPlayerColor(gui, slot, kind);
 
-		Write<std::uint32_t>(&gui, Row(slot), kind == 1 ? 1 : 0);
-		Write(&gui, Row(slot) + 4, kind);
+		gui.lobbyData.players[slot].networkPlayerId = kind == 1 ? 1 : 0;
+		gui.lobbyData.players[slot].type = kind;
 
 		if (kind == 1 && oldKind != 1)
 			AssignDefaultColors(gui);
@@ -443,7 +428,7 @@ namespace NRemaster::GameSetup::Skirmish
 
 		for (std::uint32_t slot = 0; slot < 20; ++slot)
 		{
-			if (Read<std::uint32_t>(&gui, Row(slot) + 4) != 1 && (Allowed(gui, slot) & 4) != 0)
+			if (gui.lobbyData.players[slot].type != 1 && (Allowed(gui, slot) & 4) != 0)
 				SetControl(gui, slot, 2);
 		}
 
@@ -481,7 +466,7 @@ namespace NRemaster::GameSetup::Skirmish
 				{
 					if (IsSkirmishMap(*map) && value-- == 0)
 					{
-						if (!Read<NC2Logic::SCleanMapGuid>(gui.lobbyData, NC2Layout::MenuLobbyOffset::MapGuid).IsEqualTo(map->guid))
+						if (!gui.lobbyData.mapGuid.IsEqualTo(map->guid))
 							gui.Network_SelectMap(map->guid);
 
 						break;
@@ -513,22 +498,18 @@ namespace NRemaster::GameSetup::Skirmish
 					return true;
 
 				auto* master = NMasterControlProgram::CMasterControlProgram::sTheObjectPtr;
-				auto* startup = reinterpret_cast<NC2Logic::SGameControlStartupData*>(reinterpret_cast<std::byte*>(master) + NC2Layout::MasterControlProgramOffset::StartupData);
-				startup->Reset();
-				startup->mMode = SwitchIds::GameStartupMode::SkirmishMap;
-				startup->mLocalNetworkPlayerId = 1;
-				std::memcpy(startup->mMultiplayerMapGuid, gui.lobbyData + NC2Layout::MenuLobbyOffset::MapGuid, 16);
-				startup->mDifficultyLevel = Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::LobbyDifficulty);
+				auto& startup = master->PendingGame();
+				startup = gui.lobbyData.BuildStartup(SwitchIds::GameStartupMode::SkirmishMap, 1);
 				SPlayerChoices startupChoices;
 
 				for (std::uint32_t slot = 0; slot < 20; ++slot)
 				{
-					startup->mPlayers[slot] = { Read<std::uint32_t>(&gui, Row(slot) + 4), Read<std::uint32_t>(&gui, Row(slot) + 12), Read<std::uint32_t>(&gui, Row(slot)) };
+
 					startupChoices.mapTribes[slot] = GetChoices().mapTribes[slot];
 					startupChoices.tribes[slot] = CanChooseTribe(gui, slot) ? GetChoices().tribes[slot] : 0;
 				}
 
-				Startup::Prepare(startup->mMultiplayerMapGuid, startupChoices, true);
+				Startup::Prepare(&startup.mMultiplayerMapGuid, startupChoices, true);
 				ClearPreview();
 				master->System_ProgramState_ChangeNextTimePossible(NMasterControlProgram::TProgramState::Game, false);
 				return true;

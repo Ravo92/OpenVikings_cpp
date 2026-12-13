@@ -291,6 +291,7 @@ namespace NC2DataIds
 
 	namespace WaveTag
 	{
+		inline constexpr auto Fact = 0x74636166u;
 		inline constexpr auto Format = 0x20746D66u;
 		inline constexpr auto Wave = 0x45564157u;
 		inline constexpr auto Riff = 0x46464952u;

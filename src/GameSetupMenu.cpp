@@ -1,3 +1,4 @@
+#include "NetworkSessionAccess.h"
 #include "InGameGuiStorage.h"
 #include "GameSetupMenu.h"
 #include "GameSetupSettings.h"
@@ -12,10 +13,9 @@
 #include "GuiListBoxElementAccess.h"
 #include "GuiTextToolElementAccess.h"
 #include "GuiToolsBase.h"
-#include "HardwareSpriteRenderer.h"
+#include "render/SpriteSubmission.h"
 #include "MainMenuGuiManager.h"
 #include "MainMenuGuiManager_Access.h"
-#include "NetworkShutdown.h"
 #include "SwitchIdentifiers.h"
 #include "XBasicTypes.h"
 #include "XBitmap.h"
@@ -111,7 +111,7 @@ namespace NRemaster::GameSetup::Menu
 			separator.green /= 3;
 			separator.blue /= 3;
 
-			const NRemaster::Rendering::CSpritePass details(bitmap, false, true);
+			[[maybe_unused]] const auto details = NRemaster::Rendering::BeginSpritePass(bitmap, false, true);
 
 			for (std::int32_t y = 3; y < height - 3; ++y)
 			{
@@ -212,7 +212,7 @@ namespace NRemaster::GameSetup::Menu
 
 			if (!closing)
 			{
-				const auto current = kind == EDropdown::Control ? Read<std::uint32_t>(&gui, Row(slot) + 4) : GetChoices().tribes[slot];
+				const auto current = kind == EDropdown::Control ? gui.lobbyData.players[slot].type : GetChoices().tribes[slot];
 				bool first = true;
 
 				for (std::uint32_t index = 0; index < ChoiceCount(); ++index)
@@ -243,7 +243,7 @@ namespace NRemaster::GameSetup::Menu
 			{
 				Skirmish::SetControl(gui, slot, kind);
 			}
-			else
+			else if constexpr (NNetwork::HasTransport)
 			{
 				NNetwork::Lobby::SetControl(gui, slot, kind);
 			}
@@ -458,7 +458,7 @@ namespace NRemaster::GameSetup::Menu
 			{
 				dropdownSlot = UINT32_MAX;
 
-				if (kind != 1 && Read<std::uint32_t>(&gui, Row(slot) + 4) == kind)
+				if (kind != 1 && gui.lobbyData.players[slot].type == kind)
 				{
 					gui.Screen_UpdateGui();
 				}
@@ -481,7 +481,7 @@ namespace NRemaster::GameSetup::Menu
 		{
 			for (std::uint32_t slot = 0; slot < 20; ++slot)
 			{
-				if (Read<std::uint32_t>(&gui, Row(slot)) == 0 && Read<std::uint32_t>(&gui, Row(slot) + 4) != 2 && (Allowed(gui, slot) & 4) != 0)
+				if (gui.lobbyData.players[slot].networkPlayerId == 0 && gui.lobbyData.players[slot].type != 2 && (Allowed(gui, slot) & 4) != 0)
 					SetControl(gui, slot, 2);
 			}
 
@@ -642,12 +642,12 @@ namespace NRemaster::GameSetup::Menu
 
 		for (auto i = page * rowsPerPage; i < (std::min)(count, (page + 1) * rowsPerPage); ++i)
 		{
-			const auto slot = visible[i], kind = Read<std::uint32_t>(&gui, Row(slot) + 4), flags = Allowed(gui, slot), id = Read<std::uint32_t>(&gui, Row(slot));
+			const auto slot = visible[i], kind = gui.lobbyData.players[slot].type, flags = Allowed(gui, slot), id = gui.lobbyData.players[slot].networkPlayerId;
 			char number[12];
 			std::snprintf(number, sizeof(number), "%u", slot + 1);
 			Label(gui, { area.x, area.y + 2, local ? 26 : 42, 18 }, number);
 
-			if (!local)
+			if (NNetwork::HasTransport && !local)
 			{
 				const auto* name = id == 0 ? nullptr : gui.Network_GetPlayerName(id);
 				const auto* occupant = name != nullptr ? name : kind == 2 ? (Customizable(gui, slot) ? MenuText("Computer", "Computer") : MenuText("Map computer", "Karten-Computer"))
@@ -675,12 +675,12 @@ namespace NRemaster::GameSetup::Menu
 
 			if (kind == 1 || kind == 2)
 			{
-				const bool fixedColors = Read<std::uint8_t>(&gui, NC2Layout::MainMenuManagerOffset::FixedPlayerColors) != 0;
-				void* color = Button(gui, { area.x + colorX, area.y, 28, rowHeight }, " ", fixedColors ? MenuText("Color fixed by the map.", "Farbe durch Karte vorgegeben.") : MenuText("Change player color.", "Spielerfarbe ändern."), 0x13B5, slot, owner, host && Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::LobbySavegameId) == 0 && !fixedColors);
+				const bool fixedColors = gui.lobbyData.fixedPlayerColors != 0;
+				void* color = Button(gui, { area.x + colorX, area.y, 28, rowHeight }, " ", fixedColors ? MenuText("Color fixed by the map.", "Farbe durch Karte vorgegeben.") : MenuText("Change player color.", "Spielerfarbe ändern."), 0x13B5, slot, owner, host && gui.lobbyData.savegameId == 0 && !fixedColors);
 
 				if (color != nullptr)
 				{
-					NC2InGameGuiBase::BaseToolTextButton_SetBackgroundColor(color, NC2E2::StaticHumanMisc_ColorIds_GetColorRef(Read<std::uint32_t>(&gui, Row(slot) + 12)));
+					NC2InGameGuiBase::BaseToolTextButton_SetBackgroundColor(color, NC2E2::StaticHumanMisc_ColorIds_GetColorRef(gui.lobbyData.players[slot].color));
 					static const auto colorMethods = []
 					{
 						std::array<std::uintptr_t, 18> table;

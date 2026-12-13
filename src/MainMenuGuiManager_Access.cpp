@@ -181,14 +181,14 @@ namespace NC2MainMenuGuiWorldElement
 	void* WorldDisplayElement_Construct(void* element, const void* rectangle, bool active)
 	{
 		auto* desktopBitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
-		NC2InGameGuiBase::BaseBitmapToolElement_Construct(element, static_cast<const NXBasics::SRectangle*>(rectangle), 1, 0x1E3, Read<std::int32_t>(desktopBitmap, NC2Layout::BitmapStorageOffset::Depth));
+		NC2InGameGuiBase::BaseBitmapToolElement_Construct(element, static_cast<const NXBasics::SRectangle*>(rectangle), 1, 0x1E3, desktopBitmap->GetDepth());
 		auto* presentation = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplay();
 
 		if (active && presentation->RegisterMainWorld(element))
 		{
 			delete Read<NXBasics::CBitmap*>(element, NC2Layout::MenuWorldElementOffset::Bitmap);
 			void* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CBitmap));
-			auto* nativeBitmap = memory != nullptr ? ::new (memory) NXBasics::CBitmap(presentation->GetWidth(), presentation->GetHeight(), Read<std::int32_t>(desktopBitmap, NC2Layout::BitmapStorageOffset::Depth)) : nullptr;
+			auto* nativeBitmap = memory != nullptr ? ::new (memory) NXBasics::CBitmap(presentation->GetWidth(), presentation->GetHeight(), desktopBitmap->GetDepth()) : nullptr;
 			Write(element, NC2Layout::MenuWorldElementOffset::Bitmap, nativeBitmap);
 			presentation->SetMainWorldBitmap(nativeBitmap);
 		}

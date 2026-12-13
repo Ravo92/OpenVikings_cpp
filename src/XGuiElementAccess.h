@@ -14,7 +14,7 @@ namespace NXBaseGui
 	// Adapt the reconstructed ECX/unused-EDX entry to the native x64 argument order.
 	template <auto Function>
 	struct SNativeGuiVirtualEntry;
-#if defined(_WIN64)
+#if INTPTR_MAX == INT64_MAX
 	template <typename Result, typename... Args, Result (*Function)(void*, void*, Args...)>
 	struct SNativeGuiVirtualEntry<Function>
 	{
@@ -34,7 +34,7 @@ namespace NXBaseGui
 	template <auto Function>
 	constexpr auto NativeGuiVirtualEntry()
 	{
-#if defined(_WIN64)
+#if INTPTR_MAX == INT64_MAX
 		return SNativeGuiVirtualEntry<Function>::Get();
 #else
 

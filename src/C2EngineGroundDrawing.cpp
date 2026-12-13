@@ -7,7 +7,7 @@
 #include "C2MapGeometry.h"
 #include "C2ObjectLayout.h"
 #include "GouraudShader.h"
-#include "HardwareTerrainRenderer.h"
+#include "render/TerrainSubmission.h"
 #include "RendererFrameProfile.h"
 #include "XBitmap.h"
 #include "XNumericConstants.h"
@@ -84,9 +84,15 @@ namespace NC2E2
 			return { Add(a.x, b.x) / 2, Add(a.y, b.y) / 2, Add(a.brightness, b.brightness) / 2, 0 };
 		}
 
+		const std::uint8_t* TextureData(I id)
+		{
+			// Static terrain textures are immutable and never queued as draw targets.
+			return Read<const std::uint8_t*>(gStaticDataTextures.bitmaps[id], NXBasics::BitmapOffset::RawMemory);
+		}
+
 		void AssignTexture(Shader& shader, I id)
 		{
-			shader.texture = Read<const std::uint8_t*>(gStaticDataTextures.bitmaps[id], NC2Layout::BitmapStorageOffset::RawMemory);
+			shader.texture = TextureData(id);
 			shader.palette = gStaticDataTextures.palettes[id];
 		}
 
@@ -232,7 +238,7 @@ namespace NC2E2
 				                                                    : (firstMask & NXBasics::BitMask::Bit4Signed) != 0 ? house1
 				                                                                                                       : nullptr;
 				AssignTexture(shader, transition->textureId);
-				shader.alphaTexture = Read<const std::uint8_t*>(gStaticDataTextures.bitmaps[transition->alphaTextureId], NC2Layout::BitmapStorageOffset::RawMemory);
+				shader.alphaTexture = TextureData(transition->alphaTextureId);
 				const I shape = shapes[present + (triangleA ? 0 : 7)];
 				coordinates = triangleA ? transition->coordinatesA[shape] : transition->coordinatesB[shape];
 			}
@@ -329,7 +335,7 @@ namespace NC2E2
 
 				const auto& transition = gStaticTransitionStorage.entries[encoded / 6];
 				AssignTexture(shader, transition.textureId);
-				shader.alphaTexture = Read<const std::uint8_t*>(gStaticDataTextures.bitmaps[transition.alphaTextureId], NC2Layout::BitmapStorageOffset::RawMemory);
+				shader.alphaTexture = TextureData(transition.alphaTextureId);
 				coordinates = triangle == 0 ? transition.coordinatesA[encoded % 6] : transition.coordinatesB[encoded % 6];
 				const bool vertexColors = gVertexColorsPalette != nullptr;
 
@@ -404,7 +410,7 @@ namespace NC2E2
 	{
 		const NRemaster::Rendering::CFramePhaseScope profile(NRemaster::Rendering::EFramePhase::Terrain);
 		// Submit terrain in order before the following landscape draws.
-		const NRemaster::Rendering::CTerrainPass terrainPass(bitmap);
+		[[maybe_unused]] const auto terrainPass = NRemaster::Rendering::BeginTerrainPass(bitmap);
 		std::int16_t point[2]{ };
 
 		for (I row = 0; row < rectangle[3]; ++row)

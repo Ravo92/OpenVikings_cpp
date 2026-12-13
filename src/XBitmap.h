@@ -60,6 +60,12 @@ namespace NXBasics
 		// Original function: FUN_0040ee8c
 		void SetPalettePtr(CPalette* palette);
 
+		CPalette* GetPalettePtr() const noexcept
+		{
+
+			return static_cast<CPalette*>(mPalette);
+		}
+
 		void Storable_SaveData(void* file) override;
 
 		std::uint32_t Storable_GetVersion() override;
@@ -131,10 +137,46 @@ namespace NXBasics
 		std::uint32_t GetTrueColorWord(std::uint8_t colorIndex) const;
 		const std::uint32_t* GetTrueColorTablePtr() const;
 
+		// Menu and in-game world dimming index the palette by the brightest RGB channel.
+		void RemapBrightness(CPalette* palette);
 		void Tool_Darken();
 		void Draw_Box(const SRectangle& rectangle, const SColorRGB& color);
 		void Tool_Darken(SRectangle rectangle);
 		void Tool_Darken(SRectangle rectangle, std::uint8_t redMask, std::uint8_t greenMask, std::uint8_t blueMask);
+
+		// Copy a clipped region to the display's persistent XRGB software buffer.
+		void BlitToFrame(std::uint32_t* output, int width, int height, int x, int y) const;
+
+		std::int32_t GetDepth() const noexcept
+		{
+
+			return mDepth;
+		}
+
+		std::uint32_t GetRowPixelCount() const noexcept
+		{
+
+			return mRowPixelCount;
+		}
+
+		std::uint32_t GetBytesPerPixel() const noexcept
+		{
+
+			return mBytesPerPixel;
+		}
+
+		std::uint32_t GetRowByteCount() const noexcept
+		{
+
+			return mRowByteCount;
+		}
+
+		// Address comparisons only. Use GetUnclippedPixelPtr to synchronize before CPU access.
+		const std::byte* GetStorageAddress() const noexcept
+		{
+
+			return reinterpret_cast<const std::byte*>(mRawMemory);
+		}
 
 		const SRectangle& GetRectangle() const noexcept
 		{

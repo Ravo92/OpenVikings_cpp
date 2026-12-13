@@ -723,12 +723,6 @@ namespace NC2Logic
 		gGameControl = nullptr;
 	}
 
-	// Bridge for existing raw-record callers of SGameControlStartupData::Reset.
-	void GameControlStartupData_Clear(void* data)
-	{
-		static_cast<SGameControlStartupData*>(data)->Reset();
-	}
-
 	// Original function: FUN_004071c3.
 	void Game_ShutDown()
 	{
@@ -782,11 +776,10 @@ namespace NC2Logic
 			NC2Logic::gGameStaticVars.retainedMapIni = nullptr;
 		}
 
-		if (NC2Logic::gGameStaticVars.mapFileLibrary != nullptr)
+		if (gGameStaticVars.mapFileLibrary)
 		{
-			NXBasics::CFile::FileSystem_FileLibrary_Remove(NC2Logic::gGameStaticVars.mapFileLibrary);
-			DestroyOwned(NC2Logic::gGameStaticVars.mapFileLibrary, NXBasics::Archive_Destroy);
-			NC2Logic::gGameStaticVars.mapFileLibrary = nullptr;
+			NXBasics::ArchiveDeleter{ }(gGameStaticVars.mapFileLibrary);
+			gGameStaticVars.mapFileLibrary = nullptr;
 		}
 
 		gGameControlStartupData.Reset();

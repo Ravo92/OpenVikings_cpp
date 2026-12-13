@@ -1,6 +1,6 @@
 # OpenVikings Remaster
 
-An open-source engine replacement for **Cultures: 8th Wonder of the World**, bringing a beloved village-building strategy game to modern Windows PCs.
+An open-source engine replacement for **Cultures: 8th Wonder of the World** on Windows, with experimental support for **Cultures 2** on Windows and native Linux.
 
 Build a settlement, help your villagers learn new trades, explore the world and lead your tribe through its adventures. OpenVikings aims to preserve the game's character while improving its presentation, controls and reliability.
 
@@ -23,13 +23,43 @@ Build a settlement, help your villagers learn new trades, explore the world and 
 
 ## Project status
 
-**In active development.** OpenVikings Remaster combines modern Windows presentation with improvements to village life, transport, navigation, loading and audio. See the [changelog](CHANGELOG.md) for the latest updates.
+**In active development.** OpenVikings Remaster combines native Windows and Linux presentation with improvements to village life, transport, navigation, loading and audio. See the [changelog](CHANGELOG.md) for the latest updates.
 
 The `remaster` branch is where improvements happen. The `reversed-game-authentic-behaviour` branch preserves the legacy reconstruction, including the original game's known defects.
 
 Next steps include further bug fixes, performance improvements and support for larger settlements. Modernized multiplayer is included in `remaster` and remains experimental. Both Win32 (x86) and native x64 targets are maintained on `remaster`.
 
 ## Getting started
+
+### Native Linux build for Cultures 2
+
+The experimental Linux launcher uses the shared simulation, menus and music manager. SDL3 handles input, presents the software-rendered world and HUD, and plays sound effects, videos and synthesized music. Windows retains its Visual Studio projects and Direct3D 11 renderer.
+
+Install a 64-bit Clang C++ compiler, a C compiler, CMake 3.20+, Ninja, patch, pkg-config, SDL3 3.2+, PangoCairo 1.50+ and FFmpeg development files (avcodec, avformat, avutil, swscale, swresample). Run from the repository root on x86-64 Linux.
+
+```sh
+CXX=clang++ cmake -S . -B build-linux -G Ninja
+cmake --build build-linux
+ctest --test-dir build-linux --output-on-failure
+game="$PWD/build-linux/openvikings"
+cd /path/to/Cultures2
+"$game" set_language:4
+```
+
+Use the directory containing `DataX/Libs/data0001.lib` as the working directory. Language 4 selects Czech and 1 selects English. Keep the corresponding videos under `DataX/FMV/<language>`. Add `intro_skip` to skip the intro.
+
+For music, install the original `DataX/DM` folder including SGT scores, DLS banks and related files. CMake downloads a pinned dmusic revision and applies the same score fixes used on Windows. Set `-DOV_ENABLE_DMUSIC=OFF` for a build without that dependency. Linux currently omits Windows Waves reverb, CD audio and online multiplayer.
+
+To exercise the game with your own files, add these configure options, adjusting paths and language as needed.
+
+```sh
+-DOV_CULTURES2_DIR=/path/to/Cultures2 -DOV_GAME_LANGUAGE=4 \
+-DOV_GAME_ARCHIVE=/path/to/Cultures2/DataX/Libs/data0001.lib \
+-DOV_MUSIC_DIRECTORY=/path/to/Cultures2/DataX/DM \
+-DOV_GAME_VIDEO=/path/to/Cultures2/DataX/FMV/Cze/intro_00.bik
+```
+
+### Windows
 
 You will need:
 
@@ -77,6 +107,19 @@ For example, the x64 EightWonders executables are `OpenVikings/OpenVikingsEightW
 Parallel C++ compilation (`/MP`) is enabled for all configurations, so source files in the shared engine can compile concurrently. Visual Studio's C/C++ maximum concurrent compilation setting controls the process limit. Build logs stay with each configuration's intermediate files, for example `OpenVikings/OpenVikingsEightWonders/x64/obj/Debug/OpenVikingsEightWonders.log`. Reload the solution after changing shared build settings if Visual Studio still uses an older output or log path.
 
 The project uses **C++17**. Install the Visual C++ runtime matching the architecture and configuration of your executable. Debug executables additionally need the MSVC Debug runtime installed with Visual Studio.
+
+### Windows regression tests
+
+From a Visual Studio Developer Command Prompt, run the tests from the repository root. They build against the same engine as the launchers. The display test opens a small Direct3D 11 window. The tests generate their own inputs and require no game installation.
+
+```bat
+msbuild tests\Windows.vcxproj /t:Test /p:Platform=x64 /p:Configuration=Release
+msbuild tests\Windows.vcxproj /t:Test /p:Platform=Win32 /p:Configuration=Release
+```
+
+To run one test, replace `/t:Test` with `/t:RunTest /p:TestName=WindowsDisplay` and use the desired test's filename without the `.cpp` extension.
+
+To include the campaign test, add `/p:OV_CULTURES2_DIR="C:\Games\Cultures2" /p:OV_GAME_LANGUAGE=4` for Czech, or use the language ID for your copy. The test runs in the selected directory, opens a campaign map, resizes the window and returns to the main menu.
 
 ### Debug crash dumps
 
@@ -142,7 +185,11 @@ Bug reports, code improvements and help checking the game are welcome.
 
 For a useful bug report, include the revision you played, the map or savegame, steps to reproduce the issue and what you expected to happen. Screenshots help with visual problems. If you can compare the behavior with the original game, include what you found.
 
-Keep pull requests focused and explain what changes for players. Preserve the Win32 target and use the original Windows behavior as the reference, with intentional remaster changes clearly identified. Please do not upload original game assets.
+Keep pull requests focused and explain what changes for players. Preserve both Windows targets and the Linux build. Use the original Windows behavior as the reference and identify intentional remaster changes. Please do not upload original game assets.
+
+Keep game rules and resource lifetimes in the shared engine. For example, `DSManager.cpp` manages sound slots and fades. `SoundBackend.h` defines the operations that `DSManagerWin32.cpp` and `DSManagerSDL.cpp` implement. Rendering interfaces live in `src/render/` and desktop services in `src/platform/`.
+
+Register shared engine files in `cmake/Engine.cmake` and `OpenVikings.vcxproj` with its `.filters` file. Linux adapters live in `cmake/Linux.cmake`, with optional score playback in `cmake/DirectMusic.cmake`. Register portable tests in both `cmake/Tests.cmake` and the `Check` list in `tests/Windows.vcxproj`. Gate tests that need game data on the corresponding configure option.
 
 Format C++ changes with `python tools/format_sources.py` using clang-format 22; use `--check` to verify formatting. Use tabs, braces on their own lines, braces for every `for` loop and every branch of an `if`/`else` chain, and one statement per line. Keep function argument lists on one line, a blank line above each function's final return, and no trailing empty lines in source files.
 

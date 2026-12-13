@@ -4,8 +4,6 @@
 
 namespace NC2MainMenuGuiManager
 {
-	void* GuiObjectVars_Construct(void* object);
-	void GuiObjectVars_Destruct(void* manager);
 	void* DefaultMessageHandler_Construct(void* element);
 	void DefaultMessageHandler_Destruct(void* element);
 	void* PrimaryMessageHandler_Construct(void* element);

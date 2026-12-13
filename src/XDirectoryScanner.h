@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
-#include <io.h>
 
 namespace NXBasics
 {
@@ -26,7 +25,7 @@ namespace NXBasics
 		std::uint32_t libraryIndex;   // +0x20C
 		std::uint32_t entryIndex;     // +0x210
 		std::intptr_t searchHandle;
-		_finddata32_t nativeFindData;
+		RuntimeFindData nativeFindData;
 		char currentName[260]; // +0x330
 	};
 

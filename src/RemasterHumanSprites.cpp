@@ -1,4 +1,5 @@
 #include "RemasterHumanSprites.h"
+#include "RemasterLog.h"
 #include "C2EngineDisplayAccess.h"
 #include "C2EngineMoveableDrawing.h"
 #include "C2E2StaticDataHumanMisc.h"
@@ -15,6 +16,7 @@
 #include "XBobManager.h"
 #include "XPalette.h"
 #include "XPaletteAccess.h"
+#include "platform/NativeFiles.h"
 
 #include <algorithm>
 #include <array>
@@ -26,7 +28,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <windows.h>
 
 namespace NRemaster::HumanSprites
 {
@@ -311,22 +312,17 @@ namespace NRemaster::HumanSprites
 		gEnabled = enabled;
 		gExperimental = experimental;
 
-		if (!enabled)
-			return;
-		// The draft generated figures were rejected in-game. Native faction animation is the default.
-
-		if (!experimental)
+		if (!enabled || !experimental)
 			return;
 
 		try
 		{
-			std::array<wchar_t, 32768> module{ };
-			const auto length = ::GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+			const auto pack = NXBasics::ExecutableFile("remaster.lib");
 
-			if (length != 0 && length < module.size() && Load(std::filesystem::path(module.data()).parent_path() / L"remaster.lib"))
+			if (!pack.empty() && Load(pack))
 				return;
 
-			if (Load(std::filesystem::path(L"assets/remaster/remaster.lib")))
+			if (Load(NXBasics::NativePath("assets/remaster/remaster.lib")))
 			{
 
 				return;
@@ -338,7 +334,7 @@ namespace NRemaster::HumanSprites
 			gEnabled = enabled;
 		}
 
-		::OutputDebugStringA("OpenVikings: optional remaster sprite pack unavailable or invalid; using original graphics.\n");
+		Logging::ReportError("OpenVikings: optional remaster sprite pack unavailable or invalid; using original graphics.\n");
 	}
 
 	void Shutdown()

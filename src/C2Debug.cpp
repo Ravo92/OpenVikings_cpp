@@ -6,7 +6,6 @@
 #include "XMMessageDialogs.h"
 
 #include <cstdarg>
-#include <Windows.h>
 
 namespace NC2Logic
 {
@@ -25,10 +24,13 @@ namespace NC2Logic
 	// Original function: FUN_0043fdf0
 	void C2Debug_WarningBox(const char* message)
 	{
-		if (NXSys2DApp::CApplication::sTheObjectPtr->IsFullscreen())
-			NXSys2DApp::CApplication::sTheObjectPtr->ToggleFullscreen();
-
-		ClipCursor(nullptr);
+		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
+		if (app)
+		{
+			if (app->IsFullscreen())
+				app->ToggleFullscreen();
+			app->ReleaseCursorForDialog();
+		}
 
 		if (gGame != nullptr && gGameInitialized != 0 && gGameStaticVars.networkGame == 0)
 			GameTime_SetSpeed(0.0);

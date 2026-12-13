@@ -1,3 +1,4 @@
+#include "platform/Clock.h"
 #include "XGuiElementAccess.h"
 #include "ApplicationGlobals.h"
 #include "C2CallbackManager.h"
@@ -87,7 +88,7 @@ namespace
 	void* FrameRateCalculator_Construct(void* object)
 	{
 		std::memset(object, 0, 132);
-		NC2Lifetime::Write(object, NC2Layout::FrameRateCalculatorOffset::PreviousTick, timeGetTime());
+		NC2Lifetime::Write(object, NC2Layout::FrameRateCalculatorOffset::PreviousTick, NRemaster::Platform::Milliseconds());
 
 		return object;
 	}

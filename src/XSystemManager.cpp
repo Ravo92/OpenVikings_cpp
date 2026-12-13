@@ -10,6 +10,7 @@ namespace
 {
 	// Original data: 005106F4; saved by construction, retained after destruction.
 	NXBasics::RuntimeNewHandler gPreviousNewHandler = nullptr;
+	std::int32_t gPreviousNewHandlerMode = 0;
 
 	// Original function: FUN_00406aa2
 	int __cdecl SystemManagerNewHandler(std::size_t bytesMissing)
@@ -56,7 +57,7 @@ namespace NXBasics
 
 		sTheObjectPtr = this;
 		gPreviousNewHandler = Runtime_SetNewHandler(SystemManagerNewHandler);
-		Runtime_SetNewHandlerMode(1);
+		gPreviousNewHandlerMode = Runtime_SetNewHandlerMode(1);
 		CFile::FileSystem_Initialize();
 
 		void* allocation = Runtime_AllocateWithNewHandler(sizeof(CPalette), 1);
@@ -94,6 +95,7 @@ namespace NXBasics
 			sPalettePtr = nullptr;
 		}
 
+		Runtime_SetNewHandlerMode(gPreviousNewHandlerMode);
 		Runtime_SetNewHandler(gPreviousNewHandler);
 		sTheObjectPtr = nullptr;
 	}

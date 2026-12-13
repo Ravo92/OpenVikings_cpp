@@ -168,10 +168,16 @@
     <ClCompile Include="src\GameApplication.cpp">
       <Filter>Application</Filter>
     </ClCompile>
+    <ClCompile Include="src\GameApplicationWin32.cpp">
+      <Filter>Application</Filter>
+    </ClCompile>
     <ClCompile Include="src\MasterControlProgram_DisplayResolution.cpp">
       <Filter>Application\Display</Filter>
     </ClCompile>
     <ClCompile Include="src\MasterControlProgram_HardwareMouseCursor.cpp">
+      <Filter>Application\Display</Filter>
+    </ClCompile>
+    <ClCompile Include="src\MasterControlProgram_ProgressBar.cpp">
       <Filter>Application\Display</Filter>
     </ClCompile>
     <ClCompile Include="src\MasterControlProgram_PS_InGame.cpp">
@@ -189,7 +195,13 @@
     <ClCompile Include="src\MasterControlProgram_PS_TitleScreen.cpp">
       <Filter>Application\States</Filter>
     </ClCompile>
+    <ClCompile Include="src\MoviePlayback.cpp">
+      <Filter>Application\States</Filter>
+    </ClCompile>
     <ClCompile Include="src\DSManager.cpp">
+      <Filter>Audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\DSManagerWin32.cpp">
       <Filter>Audio</Filter>
     </ClCompile>
     <ClCompile Include="src\CRC16.cpp">
@@ -261,6 +273,9 @@
     <ClCompile Include="src\X2DDisplay.cpp">
       <Filter>Graphics\Display</Filter>
     </ClCompile>
+    <ClCompile Include="src\X2DDisplayCommon.cpp">
+      <Filter>Graphics\Display</Filter>
+    </ClCompile>
     <ClCompile Include="src\XFontMetrics.cpp">
       <Filter>Graphics\Fonts</Filter>
     </ClCompile>
@@ -295,6 +310,9 @@
       <Filter>GUI</Filter>
     </ClCompile>
     <ClCompile Include="src\MainMenuGuiManager_Network.cpp">
+      <Filter>GUI</Filter>
+    </ClCompile>
+    <ClCompile Include="src\MainMenuGuiManager_Session.cpp">
       <Filter>GUI</Filter>
     </ClCompile>
     <ClCompile Include="src\MainMenuGuiManager_Screens.cpp">
@@ -339,10 +357,16 @@
     <ClCompile Include="src\NetworkShutdown.cpp">
       <Filter>Network</Filter>
     </ClCompile>
+    <ClCompile Include="src\NetworkGameplay.cpp">
+      <Filter>Network</Filter>
+    </ClCompile>
     <ClCompile Include="src\XMKeyManager.cpp">
       <Filter>Platform\Input</Filter>
     </ClCompile>
     <ClCompile Include="src\XMMouseManager.cpp">
+      <Filter>Platform\Input</Filter>
+    </ClCompile>
+    <ClCompile Include="src\XMMouseManagerWin32.cpp">
       <Filter>Platform\Input</Filter>
     </ClCompile>
     <ClCompile Include="src\XSystemMouseCursor.cpp">
@@ -351,13 +375,16 @@
     <ClCompile Include="src\X2DApplication.cpp">
       <Filter>Platform\Window</Filter>
     </ClCompile>
-    <ClCompile Include="src\X2DApplicationMessages.cpp">
+    <ClCompile Include="src\X2DApplicationWin32.cpp">
       <Filter>Platform\Window</Filter>
     </ClCompile>
     <ClCompile Include="src\X2DWindow.cpp">
       <Filter>Platform\Window</Filter>
     </ClCompile>
     <ClCompile Include="src\XRuntime.cpp">
+      <Filter>Runtime</Filter>
+    </ClCompile>
+    <ClCompile Include="src\XRuntimeWin32.cpp">
       <Filter>Runtime</Filter>
     </ClCompile>
     <ClCompile Include="src\C2AnimalIterator.cpp">
@@ -455,8 +482,14 @@
     <ClCompile Include="src\XTextEncoding.cpp">
       <Filter>Core\Strings</Filter>
     </ClCompile>
+    <ClCompile Include="src\XTextEncodingWin32.cpp">
+      <Filter>Core\Strings</Filter>
+    </ClCompile>
     <ClCompile Include="src\XUnicodeFont.cpp">
       <Filter>Core\Strings</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\DirectWriteTextRaster.cpp">
+      <Filter>Graphics\Fonts</Filter>
     </ClCompile>
     <ClCompile Include="src\XFont.cpp">
       <Filter>Graphics\Fonts</Filter>
@@ -472,6 +505,24 @@
     </ClCompile>
     <ClCompile Include="src\DMManager.cpp">
       <Filter>Audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\GameMusic.cpp">
+      <Filter>Audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\GameMusicScore.cpp">
+      <Filter>Audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\GameMusicDiscWin32.cpp">
+      <Filter>Audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\GameMedia.cpp">
+      <Filter>Application</Filter>
+    </ClCompile>
+    <ClCompile Include="src\GameMediaWin32.cpp">
+      <Filter>Application</Filter>
+    </ClCompile>
+    <ClCompile Include="src\GameWindowWin32.cpp">
+      <Filter>Application\Display</Filter>
     </ClCompile>
     <ClCompile Include="src\DirectMusicDriver.cpp">
       <Filter>Audio</Filter>
@@ -563,6 +614,9 @@
       <Filter>Application</Filter>
     </ClInclude>
     <ClInclude Include="src\DSManager.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\SoundBackend.h">
       <Filter>Audio</Filter>
     </ClInclude>
     <ClInclude Include="src\DSWaveStorage.h">
@@ -721,6 +775,9 @@
     <ClInclude Include="src\NetworkShutdown.h">
       <Filter>Network</Filter>
     </ClInclude>
+    <ClInclude Include="src\NetworkGameplay.h">
+      <Filter>Network</Filter>
+    </ClInclude>
     <ClInclude Include="src\NetworkSessionAccess.h">
       <Filter>Network</Filter>
     </ClInclude>
@@ -749,6 +806,9 @@
       <Filter>Resources</Filter>
     </ClInclude>
     <ClInclude Include="src\XCrtFileAccess.h">
+      <Filter>Runtime</Filter>
+    </ClInclude>
+    <ClInclude Include="src\XRuntimePlatform.h">
       <Filter>Runtime</Filter>
     </ClInclude>
     <ClInclude Include="src\C2AnimalIterator.h">
@@ -856,6 +916,9 @@
     <ClInclude Include="src\XTextEncoding.h">
       <Filter>Core\Strings</Filter>
     </ClInclude>
+    <ClInclude Include="src\XTextEncodingPlatform.h">
+      <Filter>Core\Strings</Filter>
+    </ClInclude>
     <ClInclude Include="src\XUnicodeFont.h">
       <Filter>Core\Strings</Filter>
     </ClInclude>
@@ -873,6 +936,51 @@
     </ClInclude>
     <ClInclude Include="src\DMManager.h">
       <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\GameMusic.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\GameMusicBackend.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\GameMedia.h">
+      <Filter>Application</Filter>
+    </ClInclude>
+    <ClInclude Include="src\NetworkIdentity.h">
+      <Filter>Network</Filter>
+    </ClInclude>
+    <ClInclude Include="src\platform\Clock.h">
+      <Filter>Platform\System</Filter>
+    </ClInclude>
+    <ClInclude Include="src\platform\Guid.h">
+      <Filter>Platform\System</Filter>
+    </ClInclude>
+    <ClInclude Include="src\platform\LocalTime.h">
+      <Filter>Platform\System</Filter>
+    </ClInclude>
+    <ClInclude Include="src\platform\NativeFiles.h">
+      <Filter>Platform\System</Filter>
+    </ClInclude>
+    <ClInclude Include="src\platform\MusicThread.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\platform\VideoAudioWin32.h">
+      <Filter>Audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\FrameRenderer.h">
+      <Filter>Core\Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\Hud.h">
+      <Filter>Core\Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\SpriteSubmission.h">
+      <Filter>Core\Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\TerrainSubmission.h">
+      <Filter>Core\Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\TextRaster.h">
+      <Filter>Graphics\Fonts</Filter>
     </ClInclude>
     <ClInclude Include="src\DirectMusicDriver.h">
       <Filter>Audio</Filter>
@@ -1258,7 +1366,10 @@
     <ClCompile Include="src\GuiListBoxElementAccess.cpp">
       <Filter>GUI</Filter>
     </ClCompile>
-    <ClCompile Include="src\WindowsVideoPlayer.cpp">
+    <ClCompile Include="src\VideoPlayer.cpp">
+      <Filter>Application\Display</Filter>
+    </ClCompile>
+    <ClCompile Include="src\WindowsVideoDecoder.cpp">
       <Filter>Application\Display</Filter>
     </ClCompile>
     <ClCompile Include="src\BinkVideoDecoder.cpp">
@@ -1294,7 +1405,10 @@
     <ClInclude Include="src\GuiListBoxElementAccess.h">
       <Filter>GUI</Filter>
     </ClInclude>
-    <ClInclude Include="src\WindowsVideoPlayer.h">
+    <ClInclude Include="src\VideoPlayer.h">
+      <Filter>Application\Display</Filter>
+    </ClInclude>
+    <ClInclude Include="src\VideoDecoder.h">
       <Filter>Application\Display</Filter>
     </ClInclude>
     <ClInclude Include="src\BinkVideoDecoder.h">

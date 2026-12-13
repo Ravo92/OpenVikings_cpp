@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <new>
 
 namespace NXBasics
@@ -21,12 +22,12 @@ namespace NXBasics
 		inline static CXBSystemManager* sTheObjectPtr = nullptr;
 		// Original data: 005106dc; Mac: CXBSystemManager::sPalettePtr.
 		inline static void* sPalettePtr = nullptr;
-		// Original data: 005106e8; Mac: CXBSystemManager::sFatalErrorFunctionPtr.
-		inline static void* sFatalErrorFunctionPtr = nullptr;
-		// Original data: 005106ec; Mac: CXBSystemManager::sWarningErrorFunctionPtr.
-		inline static void* sWarningErrorFunctionPtr = nullptr;
-		// Original data: 005106f0; Mac: CXBSystemManager::sAssertFunctionPtr.
-		inline static void* sAssertFunctionPtr = nullptr;
+
+		using DiagnosticCallback = void(__cdecl*)(const char* message);
+		using AssertCallback = void(__cdecl*)(const char* message, const char* sourceFile, std::int32_t line);
+		inline static DiagnosticCallback sFatalErrorFunctionPtr = nullptr;   // 005106e8
+		inline static DiagnosticCallback sWarningErrorFunctionPtr = nullptr; // 005106ec
+		inline static AssertCallback sAssertFunctionPtr = nullptr;           // 005106f0
 	};
 
 	static_assert(sizeof(CXBSystemManager) == 1, "CXBSystemManager requires the original empty x86 layout");

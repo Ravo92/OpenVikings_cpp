@@ -2,6 +2,7 @@
 
 #include "ModernNetwork.h"
 #include "NetworkSessionAccess.h"
+#include "NetworkIdentity.h"
 #include <Windows.h>
 
 #include <cmath>
@@ -74,13 +75,6 @@ namespace NNetwork
 
 	void DestroySessionListContents(SSessionList* list);
 
-	struct SSessionSummary
-	{
-		wchar_t* name;
-		GUID instance;
-	};
-
-	static_assert(sizeof(SSessionSummary) == (sizeof(void*) == 8 ? 24 : 20));
 	void GetSessionSummaries(SSessionList* list, SSessionSummary** summaries, DWORD* count);
 	SSessionNode* CopySessionNode(SSessionList* list, const GUID* instance);
 

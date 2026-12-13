@@ -4,7 +4,7 @@
 #include "C2LifetimeGlobals.h"
 #include "C2ObjectLayout.h"
 #include "C2UserNetworkCommandAccess.h"
-#include "NetworkShutdown.h"
+#include "NetworkSessionAccess.h"
 #include "SwitchIdentifiers.h"
 #include <algorithm>
 
@@ -53,18 +53,15 @@ namespace NNetwork::Synchronization
 		}
 
 		std::uint32_t first = 0, second = 0, highestLatency = 0;
-		const auto* players = static_cast<const NNetwork::SPlayerInfo*>(gDynamicNetworkData.playerInfoRecords);
-		auto* peer = GetNetworkInstance()->peer;
+		RemotePlayers players{};
+		const auto count = Network_GetRemotePlayers(players);
 		bool missing = false;
 
-		for (std::uint32_t index = 0; index < gDynamicNetworkData.playerCount; ++index)
+		for (std::uint32_t index = 0; index < count; ++index)
 		{
-			if (players[index].playerId == 0 || players[index].isLocal)
-				continue;
-
 			NNetwork::ModernConnectionQuality quality;
 
-			if (peer == nullptr || !peer->ConnectionQuality(players[index].playerId, quality) || !quality.measured || quality.age >= 3000u)
+			if (!Network_GetConnectionQuality(players[index].playerId, quality) || !quality.measured || quality.age >= 3000u)
 			{
 				missing = true;
 				continue;

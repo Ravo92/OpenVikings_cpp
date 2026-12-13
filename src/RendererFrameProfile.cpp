@@ -3,7 +3,7 @@
 
 #include <array>
 #include <cstddef>
-#include <windows.h>
+#include <chrono>
 
 namespace NRemaster::Rendering
 {
@@ -21,9 +21,7 @@ namespace NRemaster::Rendering
 
 		std::uint64_t ReadClock() noexcept
 		{
-			LARGE_INTEGER value{ };
-
-			return QueryPerformanceCounter(&value) ? static_cast<std::uint64_t>(value.QuadPart) : 0;
+			return std::chrono::steady_clock::now().time_since_epoch().count();
 		}
 
 		void AccumulatePhase(std::uint64_t now) noexcept
@@ -73,8 +71,9 @@ namespace NRemaster::Rendering
 
 	void EnableFrameProfile(bool enabled) noexcept
 	{
-		LARGE_INTEGER frequency{ };
-		gFrameProfile.millisecondsPerTick = enabled && Logging::Enabled(Logging::ECategory::Renderer) && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 ? 1000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
+		using Tick = std::chrono::steady_clock::period;
+		gFrameProfile.millisecondsPerTick = enabled && Logging::Enabled(Logging::ECategory::Renderer)
+			? 1000.0 * Tick::num / Tick::den : 0.0;
 		ResetFrameProfile();
 	}
 

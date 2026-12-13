@@ -9,7 +9,6 @@
 #include "C2MapWalkSectorManager.h"
 #include "InGameGuiOverviewHandler.h"
 #include "XBasicTypes.h"
-#include "DMManager.h"
 
 #include <cstddef>
 #include <cstdint>

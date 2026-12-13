@@ -1,8 +1,9 @@
 #include "XTextEncoding.h"
 
-#include <Windows.h>
+#include "XTextEncodingPlatform.h"
+
+#include <climits>
 #include <cstring>
-#include <limits>
 
 namespace NXBasics
 {
@@ -66,7 +67,15 @@ namespace NXBasics
 		if (text == nullptr || *text == 0)
 			return true;
 
-		return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, nullptr, 0) != 0;
+		while (*text)
+		{
+			const auto* start = text;
+
+			if (Utf8_Decode(text) == 0xFFFD && text - start == 1)
+				return false;
+		}
+
+		return true;
 	}
 
 	std::string Text_FromWide(const wchar_t* text, std::size_t length)
@@ -74,15 +83,7 @@ namespace NXBasics
 		if (text == nullptr || length == 0 || length > INT_MAX)
 			return { };
 
-		const int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, static_cast<int>(length), nullptr, 0, nullptr, nullptr);
-
-		if (count == 0)
-			return { };
-
-		std::string result(count, '\0');
-		WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, static_cast<int>(length), result.data(), count, nullptr, nullptr);
-
-		return result;
+		return TextEncodingPlatform::EncodeUtf8(text, length);
 	}
 
 	std::wstring Text_ToWide(const char* text)
@@ -90,20 +91,29 @@ namespace NXBasics
 		if (text == nullptr || *text == 0)
 			return { };
 
-		const UINT page = Utf8_IsValid(text) ? CP_UTF8 : legacyCodePage;
-		const int count = MultiByteToWideChar(page, 0, text, -1, nullptr, 0);
-
-		if (count == 0)
-			return { };
-
-		std::wstring result(count, L'\0');
-		MultiByteToWideChar(page, 0, text, -1, result.data(), count);
-		result.pop_back();
+		auto result = Utf8_IsValid(text) ? TextEncodingPlatform::DecodeUtf8(text) : TextEncodingPlatform::DecodeLegacy(text, legacyCodePage);
 
 		if (!result.empty() && result.front() == 0xFEFF)
 			result.erase(0, 1);
 
 		return result;
+	}
+
+	bool Text_TryEncode1252(const std::wstring& text, std::string& bytes)
+	{
+		bytes.clear();
+
+		if (text.empty())
+			return true;
+
+		if (text.size() > INT_MAX)
+			return false;
+
+		// One byte per character. Reject substitutions so unsupported text goes
+		// through Unicode shaping instead of selecting unrelated atlas glyphs.
+		bytes = TextEncodingPlatform::Encode1252(text);
+
+		return !bytes.empty();
 	}
 
 	std::string Text_ToUtf8(const char* text)
@@ -124,24 +134,39 @@ namespace NXBasics
 		return Text_FromWide(wide.data(), wide.size());
 	}
 
-	std::string Utf8_Encode(std::uint32_t character)
+	bool AppendUtf8(std::string& result, std::uint32_t value)
 	{
-		if (character == 0 || character > 0x10FFFF || (character >= 0xD800 && character <= 0xDFFF))
-			return { };
+		if (value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF))
+			return false;
 
-		wchar_t wide[2];
-
-		if (character < 0x10000)
+		if (value < 0x80)
 		{
-			wide[0] = static_cast<wchar_t>(character);
-			return Text_FromWide(wide, 1);
+			result += static_cast<char>(value);
+			return true;
 		}
 
-		character -= 0x10000;
-		wide[0] = static_cast<wchar_t>(0xD800 + (character >> 10));
-		wide[1] = static_cast<wchar_t>(0xDC00 + (character & 0x3FF));
+		const int trailing = value < 0x800 ? 1 : value < 0x10000 ? 2
+		                                                         : 3;
+		const auto prefix = trailing == 1 ? 0xC0 : trailing == 2 ? 0xE0
+		                                                         : 0xF0;
+		result += static_cast<char>(prefix | (value >> (6 * trailing)));
 
-		return Text_FromWide(wide, 2);
+		for (int shift = (trailing - 1) * 6; shift >= 0; shift -= 6)
+		{
+			result += static_cast<char>(0x80 | ((value >> shift) & 0x3F));
+		}
+
+		return true;
+	}
+
+	std::string Utf8_Encode(std::uint32_t character)
+	{
+		std::string result;
+
+		if (character != 0)
+			AppendUtf8(result, character);
+
+		return result;
 	}
 
 	std::size_t Utf8_PrefixBytes(const char* text, std::size_t capacity)

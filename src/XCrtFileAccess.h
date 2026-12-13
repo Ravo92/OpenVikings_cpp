@@ -2,7 +2,6 @@
 
 #include "XNumericConstants.h"
 
-#include <Windows.h>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -11,16 +10,26 @@
 #include <type_traits>
 
 // Remaster runtime facade. The historical include name keeps existing callers stable.
-// Implementation uses the supported MSVC/UCRT services, not the reconstructed CRT.
+// Native file services accept the original engine flags and path syntax.
 namespace NXBasics
 {
+	// Both backends populate the original 280-byte directory entry.
+	struct RuntimeFindData
+	{
+		std::uint32_t attrib;
+		std::int32_t time_create, time_access, time_write;
+		std::uint32_t size;
+		char name[260];
+	};
+	static_assert(sizeof(RuntimeFindData) == 280 && offsetof(RuntimeFindData, name) == 20);
+
 	using RuntimeVoidCallback = void(__cdecl*)();
 	using RuntimeOnExitCallback = int(__cdecl*)();
 	using RuntimeNewHandler = int(__cdecl*)(std::size_t);
 	using RuntimeSortCompare = std::int32_t(__cdecl*)(const void*, const void*);
 
 	// Keep the EOF flag's existing offset for stream consumers on both architectures.
-	// The remaining native stream machinery is owned by the UCRT FILE object.
+	// The host FILE owns buffering. The engine tracks its own EOF and error bits.
 	struct RuntimeFormatStream
 	{
 		std::FILE* nativeFile;
@@ -50,11 +59,11 @@ namespace NXBasics
 	std::uint32_t Runtime_GetFileSize(std::uint32_t descriptor);
 	std::int32_t Runtime_CompareStringsIgnoreCaseN(const char* first, const char* second, std::uint32_t count);
 	char* Runtime_GetErrorText(std::int32_t errorCode);
-	DWORD* Runtime_GetErrnoPointer();
+	int* Runtime_GetErrnoPointer();
 	std::int32_t Runtime_FormatString(char* destination, std::int32_t capacity, const char* format, va_list arguments);
 	std::int32_t Runtime_CreateDirectory(const char* path);
-	std::intptr_t Runtime_FindFirst(const char* pattern, void* result);
-	std::int32_t Runtime_FindNext(std::intptr_t searchHandle, void* result);
+	std::intptr_t Runtime_FindFirst(const char* pattern, RuntimeFindData* result);
+	std::int32_t Runtime_FindNext(std::intptr_t searchHandle, RuntimeFindData* result);
 	std::int32_t Runtime_FindClose(std::intptr_t searchHandle);
 	std::int32_t Runtime_ToLower(std::int32_t character);
 	void Runtime_Abort();
@@ -107,6 +116,7 @@ namespace NXBasics
 	std::int32_t Runtime_RemoveFile(const char* fileName);
 	std::int32_t Runtime_Rand();
 	std::int32_t Runtime_RenameFile(const char* oldFileName, const char* newFileName);
+	bool Runtime_ReplaceFile(const char* source, const char* destination);
 	std::int32_t Runtime_SeekStream(RuntimeFormatStream* stream, std::int32_t offset, std::uint32_t origin);
 	std::int32_t Runtime_WriteStreamCharacter(std::int32_t character, RuntimeFormatStream* stream);
 	std::int32_t Runtime_TellStream(RuntimeFormatStream* stream);

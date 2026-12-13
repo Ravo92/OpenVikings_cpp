@@ -28,7 +28,7 @@
 #include "DSManager.h"
 #include "RemasterChestDiagnostics.h"
 #include "RemasterLog.h"
-#include "HardwareSpriteRenderer.h"
+#include "render/SpriteSubmission.h"
 #include "SwitchIdentifiers.h"
 #include "XBitmap.h"
 #include "XCrtFileAccess.h"
@@ -341,7 +341,7 @@ namespace NC2E2
 	// Foreground houses, guides, construction markers, moveables, particles and repair sound follow the Windows field order.
 	void Display_l_DE_DrawLandscapeAndCreaturesField(void* display, const std::int16_t* rectangle, NXBasics::CBitmap* bitmap, const std::int32_t* pixelPoint, bool staticPart, bool backgroundPart)
 	{
-		const NRemaster::Rendering::CSpritePass spritePass(bitmap);
+		[[maybe_unused]] const auto spritePass = NRemaster::Rendering::BeginSpritePass(bitmap, true);
 		using NC2Lifetime::Read;
 		using NC2Lifetime::Write;
 		std::memset(static_cast<std::byte*>(display) + NC2Layout::EngineDisplayOffset::DrawCounters, 0, NC2Layout::RecordSize::DisplayDrawCounters);

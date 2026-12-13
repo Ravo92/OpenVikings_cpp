@@ -1,8 +1,7 @@
-#include "HardwareSpriteRenderer.h"
 #include "C2LifetimeAccess.h"
 #include "C2ObjectLayout.h"
 #include "GouraudShader.h"
-#include "HardwareTerrainRenderer.h"
+#include "render/TerrainSubmission.h"
 #include "XBitmap.h"
 #include "XPalette.h"
 #include "XPixelFormatConverter.h"
@@ -139,10 +138,13 @@ namespace NToolGouraudShader
 		template <bool vertexColor, bool alpha, bool simd>
 		void Shade(CGouraudShader& shader, const SScanline* rows = gScanlines, bool allowHardware = true)
 		{
-			if (allowHardware && NRemaster::Rendering::SubmitHardwareTerrain(shader, rows, (vertexColor ? 1u : 0u) | (alpha ? 2u : 0u) | (simd ? 4u : 0u)))
+			if constexpr (NRemaster::Rendering::HasHardwareTerrain)
 			{
+				if (allowHardware && NRemaster::Rendering::SubmitHardwareTerrain(shader, rows, (vertexColor ? 1u : 0u) | (alpha ? 2u : 0u) | (simd ? 4u : 0u)))
+				{
 
-				return;
+					return;
+				}
 			}
 
 			const void* converter = NXBasics::g32BitPixelConverter;
@@ -157,10 +159,8 @@ namespace NToolGouraudShader
 					leftShifts[i] = i == 0 ? 0 : Read<U>(converter, NC2Layout::TrueColorConverterOffset::RedLeftShift + channel * NC2Layout::RecordSize::PixelChannelValue32);
 				}
 
-			NRemaster::Rendering::FlushHardwareSprites(shader.bitmap, __FUNCTION__);
-
-			auto* storage = Read<std::byte*>(shader.bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
-			const I pitch = Read<I>(shader.bitmap, NC2Layout::BitmapStorageOffset::RowPixelCount);
+			auto* storage = static_cast<std::byte*>(shader.bitmap->GetUnclippedPixelPtr(0, 0));
+			const I pitch = static_cast<I>(shader.bitmap->GetRowPixelCount());
 			const auto* colors = shader.palette->GetColorData();
 
 			for (I index = shader.skipRows; index < shader.height; ++index)
@@ -382,7 +382,7 @@ namespace NToolGouraudShader
 	{
 		l_SetupAndClip();
 
-		if (Read<I>(bitmap, NC2Layout::BitmapStorageOffset::BytesPerPixel) == 4)
+		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_VertexColor_Alpha_32Bit();
 	}
 
@@ -397,7 +397,7 @@ namespace NToolGouraudShader
 	{
 		l_SetupAndClip();
 
-		if (Read<I>(bitmap, NC2Layout::BitmapStorageOffset::BytesPerPixel) == 4)
+		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_VertexColor_32Bit();
 	}
 
@@ -442,7 +442,7 @@ namespace NToolGouraudShader
 
 		l_SetupAndClip();
 
-		if (Read<I>(bitmap, NC2Layout::BitmapStorageOffset::BytesPerPixel) == 4)
+		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_SSE2_32Bit();
 	}
 
@@ -463,7 +463,7 @@ namespace NToolGouraudShader
 
 		l_SetupAndClip();
 
-		if (Read<I>(bitmap, NC2Layout::BitmapStorageOffset::BytesPerPixel) == 4)
+		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_Alpha_SSE2_32Bit();
 	}
 

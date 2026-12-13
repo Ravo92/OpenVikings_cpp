@@ -78,10 +78,10 @@ namespace NXSysMisc
 			{
 				if (auto* display = application->GetDisplay())
 				{
-					const RECT area = display->GetPresentationRectangle();
+					const auto area = display->GetPresentationViewport();
 
-					if (area.bottom > area.top)
-						outputHeight = area.bottom - area.top;
+					if (area.height > 0)
+						outputHeight = area.height;
 				}
 			}
 

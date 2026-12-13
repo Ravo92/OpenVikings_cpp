@@ -13,7 +13,7 @@
 #include "C2UserMessageAccess.h"
 #include "C2UserNetworkCommandAccess.h"
 #include "C2VehicleAccess.h"
-#include "NetworkShutdown.h"
+#include "NetworkSessionAccess.h"
 #include "CivilizationBuildings.h"
 #include "SwitchIdentifiers.h"
 #include "XCrtFileAccess.h"
@@ -330,7 +330,6 @@ namespace NC2Logic
 	}
 
 	// Original function: FUN_0040a4fd; Windows network-ID command adapter.
-	// The Mac Player_LeavesGame name does not identify this Windows-only adapter.
 	void GameControl_QueueNetworkPlayerDeparture(void* gameControl, std::uint32_t networkPlayerId, bool originalFlag)
 	{
 		(void)originalFlag; // The original stack argument is never read.

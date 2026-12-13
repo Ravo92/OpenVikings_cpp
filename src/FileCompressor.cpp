@@ -1,6 +1,8 @@
 #include "C2DataIds.h"
 #include "FileCompressor.h"
 #include "XCrtFileAccess.h"
+#include "platform/Guid.h"
+#include "platform/NativeFiles.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -31,6 +33,9 @@ namespace NNetwork
 			{
 			}
 
+			Stream(const Stream&) = delete;
+			Stream& operator=(const Stream&) = delete;
+
 			~Stream()
 			{
 				Close();
@@ -52,9 +57,9 @@ namespace NNetwork
 
 			explicit Temporary(const std::string& destination)
 			{
-				GUID id{ };
+				std::uint8_t bytes[16];
 
-				if (FAILED(CoCreateGuid(&id)))
+				if (!NRemaster::Platform::GenerateGuid(bytes))
 				{
 
 					return;
@@ -62,37 +67,36 @@ namespace NNetwork
 
 				path = destination + ".ov-";
 				constexpr char hex[] = "0123456789abcdef";
-				const auto* bytes = reinterpret_cast<const unsigned char*>(&id);
 
-				for (unsigned i = 0; i < sizeof(id); ++i)
+				for (unsigned i = 0; i < sizeof(bytes); ++i)
 				{
 					path += hex[bytes[i] >> 4];
 					path += hex[bytes[i] & 15];
 				}
 
 				path += ".tmp";
+				// Resolve the name now so cleanup never needs to allocate.
+				path = NXBasics::NativePath(path).string();
 			}
+
+			Temporary(const Temporary&) = delete;
+			Temporary& operator=(const Temporary&) = delete;
 
 			~Temporary()
 			{
 				if (owned)
-					DeleteFileA(path.c_str());
+					std::remove(path.c_str());
 			}
 		};
 
-		bool Length(Stream& stream, std::uint32_t& size)
+		bool Length(const Stream& stream, std::uint32_t& size)
 		{
-			if (stream.value == nullptr || _fseeki64(stream.value->nativeFile, 0, SEEK_END) != 0)
+			if (stream.value == nullptr)
 				return false;
 
-			const auto length = _ftelli64(stream.value->nativeFile);
+			size = NXBasics::FileLength(stream.value->nativeFile);
 
-			if (length < 0 || length > MaximumSize + sizeof(SCompressedFileHeader) || _fseeki64(stream.value->nativeFile, 0, SEEK_SET) != 0)
-				return false;
-
-			size = static_cast<std::uint32_t>(length);
-
-			return true;
+			return size <= MaximumSize + sizeof(SCompressedFileHeader);
 		}
 
 		bool Write(Stream& output, const void* data, std::size_t size)
@@ -103,10 +107,10 @@ namespace NNetwork
 
 		bool Commit(Stream& output, Temporary& temporary, const std::string& destination)
 		{
-			const bool flushed = NXBasics::Runtime_FlushStream(output.value) == 0;
-			const bool closed = output.Close() == 0;
+			if (NXBasics::Runtime_FlushStream(output.value) != 0 || !NXBasics::SyncFile(output.value->nativeFile))
+				return false;
 
-			if (!flushed || !closed || !MoveFileExA(temporary.path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			if (output.Close() != 0 || !NXBasics::Runtime_ReplaceFile(temporary.path.c_str(), destination.c_str()))
 				return false;
 
 			temporary.owned = false;
@@ -221,7 +225,7 @@ namespace NNetwork
 
 		const auto length = std::strlen(fileName);
 
-		if (length < 5 || length > 244 || _stricmp(fileName + length - 4, ".c2p") != 0)
+		if (length < 5 || length > 244 || NXBasics::Runtime_CompareStringsIgnoreCase(fileName + length - 4, ".c2p") != 0)
 			return 3;
 
 		try
@@ -298,7 +302,7 @@ namespace NNetwork
 			if (input.Close() != 0 || !Commit(output, temporary, destination))
 				return 4;
 
-			DeleteFileA(fileName);
+			NXBasics::Runtime_RemoveFile(fileName);
 			return 0;
 		}
 		catch (...)

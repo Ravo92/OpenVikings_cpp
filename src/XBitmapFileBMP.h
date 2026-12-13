@@ -7,11 +7,14 @@ namespace NXBasics
 	class CBitmap;
 	class CFile;
 
-	// Windows-only BMP stream writer; its original class name is not in the Mac header.
+	// Screenshots and map exports share the same 24-bit BMP stream.
 	class CBitmapFileBMP
 	{
 	  public:
 		CBitmapFileBMP();
+		~CBitmapFileBMP();
+		CBitmapFileBMP(const CBitmapFileBMP&) = delete;
+		CBitmapFileBMP& operator=(const CBitmapFileBMP&) = delete;
 		void WriteBitmap(const CBitmap* bitmap);
 		void Open(std::int32_t width, std::int32_t height, const char* filename);
 		void Close();

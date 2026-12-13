@@ -12,11 +12,15 @@ namespace NRemaster::Logging
 		Renderer,
 		Count
 	};
-	// Called once with WinMain's arguments; the captured data working directory is the game root.
+
+	// The application starts the writer in the game data directory before creating producers.
 	void Initialize(const char* commandLine) noexcept;
+	unsigned long ProcessId() noexcept;
+	// Immediate diagnostic output is available even when the file writer is stopped.
+	void ReportError(const char* message) noexcept;
 	bool Enabled(ECategory category) noexcept;
 	bool Write(ECategory category, std::string message) noexcept;
 	void Event(ECategory category, const char* event, const char* format, ...) noexcept;
-	// Stop producers first. This closes admission, drains the FIFO, flushes files and joins the writer.
+	// Call after the last producer stops. Waits for queued records to reach disk.
 	void Shutdown() noexcept;
 }

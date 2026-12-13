@@ -11,12 +11,13 @@
 #include "C2LogicObjectArrays.h"
 #include "C2MissionScriptData.h"
 #include "C2ObjectLayout.h"
+#include "RemasterLog.h"
 #include "XFileAccess.h"
 #include "XIniFileReader.h"
 
 #include <cstring>
+#include <memory>
 #include <new>
-#include <Windows.h>
 
 namespace NC2Logic
 {
@@ -85,9 +86,9 @@ namespace NC2Logic
 					++count.heads;
 			}
 
-			::OutputDebugStringA("[OpenVikings] Loaded human overview: ");
-			::OutputDebugStringA(mapRoot != nullptr ? mapRoot : archiveFilename);
-			::OutputDebugStringA("\n");
+			NRemaster::Logging::ReportError("[OpenVikings] Loaded human overview: ");
+			NRemaster::Logging::ReportError(mapRoot != nullptr ? mapRoot : archiveFilename);
+			NRemaster::Logging::ReportError("\n");
 
 			for (std::uint32_t player = 0; player < 20u; ++player)
 			{
@@ -99,7 +100,7 @@ namespace NC2Logic
 				const auto& c = counts[player];
 				char line[256];
 				NXBasics::Runtime_PrintString(line, "[OpenVikings] player=%u active=%u type=%u tribe=%u humans=%u attached=%u hidden=%u bodies=%u heads=%u explored=%u turning=%u\n", player, static_cast<std::uint32_t>(Read<std::uint8_t>(data, NC2Layout::GameControlPlayerOffset::ActiveFlag)), Read<std::uint32_t>(data, NC2Layout::GameControlPlayerOffset::Type), Read<std::uint32_t>(data, NC2Layout::GameControlPlayerOffset::TribeType), c.allocated, c.attached, c.hidden, c.bodies, c.heads, c.explored, c.turning);
-				::OutputDebugStringA(line);
+				NRemaster::Logging::ReportError(line);
 			}
 		}
 #endif
@@ -113,14 +114,6 @@ namespace NC2Logic
 			}
 		}
 
-		void ReleaseLibrary(void* library)
-		{
-			if (library != nullptr)
-			{
-				NXBasics::Archive_Destroy(library);
-				NXBasics::Runtime_Free(library);
-			}
-		}
 	}
 
 	// Original function: FUN_00407586.
@@ -143,55 +136,42 @@ namespace NC2Logic
 	bool GameIO_Cleanmap_LoadX(const char* mapRoot, const char* libraryFilename, bool enableTime, bool retainIni, bool networkGame)
 	{
 		const bool libraryMode = libraryFilename != nullptr;
-		const bool rootMode = !libraryMode && mapRoot != nullptr;
 
-		if (!libraryMode && !rootMode)
+		if (!libraryMode && !mapRoot)
 			return false;
 
-		NXBasics::CIniFileReader* reader = nullptr;
-		void* library = nullptr;
+		if (retainIni && mapRoot && std::strlen(mapRoot) >= sizeof(gGameStaticVars.retainedMapRoot))
+			return false;
 
-		if (rootMode)
-		{
-			NXBasics::CFile::FileSystem_SystemPathName_Set("$maproot$", mapRoot);
+		NXBasics::ScopedSystemPath root("$maproot$", libraryMode ? nullptr : mapRoot);
+		auto library = NXBasics::MountArchive(libraryFilename);
 
-			if (void* storage = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CIniFileReader), 1))
-				reader = ::new (storage) NXBasics::CIniFileReader("$maproot$\\map.ini", nullptr, false, nullptr, nullptr);
-		}
+		if (libraryMode ? !library : !root)
+			return false;
 
-		if (libraryMode)
-		{
-			if (void* storage = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::SArchiveState), 1))
-				library = NXBasics::Archive_Initialize(storage, libraryFilename);
+		auto* storage = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CIniFileReader));
 
-			NXBasics::CFile::FileSystem_FileLibrary_Add(library);
+		if (!storage)
+			return false;
 
-			if (void* storage = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CIniFileReader), 1))
-				reader = ::new (storage) NXBasics::CIniFileReader("currentusermap\\map.ini", nullptr, false, nullptr, nullptr);
-		}
-
-		// Windows dereferences the result even after a failed reader allocation.
+		const auto* iniFile = libraryMode ? "currentusermap\\map.ini" : "$maproot$\\map.ini";
+		using IniReader = std::unique_ptr<NXBasics::CIniFileReader, decltype(&ReleaseIni)>;
+		IniReader reader(::new (storage) NXBasics::CIniFileReader(iniFile, nullptr, false, nullptr, nullptr), ReleaseIni);
 
 		if (!reader->IsLoaded())
-		{
-			ReleaseIni(reader);
-			ReleaseLibrary(library);
 			return false;
-		}
 
 		if (reader->SearchGroup("logiccontrol") && reader->SearchCommand("version"))
 			reader->GetInt();
 
 		if (!reader->SearchGroup("logiccontrol") || !reader->SearchCommand("mapsize"))
 		{
-			ReleaseIni(reader);
-			ReleaseLibrary(library);
 			return false;
 		}
 
 		const std::int32_t width = reader->GetInt();
 		const std::int32_t height = reader->GetInt();
-		Game_StartUp(static_cast<std::int16_t>(width), static_cast<std::int16_t>(height), false, reader, networkGame);
+		Game_StartUp(static_cast<std::int16_t>(width), static_cast<std::int16_t>(height), false, reader.get(), networkGame);
 
 		if (reader->SearchGroup("logiccontrol") && reader->SearchCommand("mapguid"))
 			for (std::uint32_t index = 0; index < 16; ++index)
@@ -209,14 +189,11 @@ namespace NC2Logic
 			if (mapRoot != nullptr)
 				std::strcpy(gGameStaticVars.retainedMapRoot, mapRoot);
 
-			NC2Logic::gGameStaticVars.retainedMapIni = reader;
+			NC2Logic::gGameStaticVars.retainedMapIni = reader.get();
 		}
 
 		{
-			char mapDataFilename[260];
-			mapDataFilename[0] = '\0';
-			std::strcpy(mapDataFilename, rootMode ? "$maproot$\\map.dat" : "currentusermap\\map.dat");
-			NXBasics::CFile file(mapDataFilename, true);
+			NXBasics::CFile file(libraryMode ? "currentusermap\\map.dat" : "$maproot$\\map.dat", true);
 			CIoHelper io;
 			io.IO_File_Init(&file);
 			bool loaded = io.IO_File_Chunk_CheckMarkerAndVersion(NC2DataIds::LogicMapChunk::LogicFileStart, 0) && GameMap_IO_Cleanmap_Load(&io);
@@ -229,35 +206,30 @@ namespace NC2Logic
 
 			if (!loaded)
 			{
-				// Free these before the stack I/O helper and file, as in Windows.
-				ReleaseIni(reader);
-				NC2Logic::gGameStaticVars.retainedMapIni = nullptr;
-				ReleaseLibrary(library);
+				gGameStaticVars.retainedMapIni = nullptr;
+				reader.reset();
+				library.reset();
 				return false;
 			}
 		}
 
-		if (reader != nullptr)
-		{
-			MissionManager_LoadMissionScript(gMissionManager, nullptr, reader);
-			AIManager_IO_InitFromScript(gAIManager, nullptr, reader);
-			HumanMerchantArray_CleanMap_LoadTradeAgreements(gHumanMerchantArray, nullptr, reader);
-			MultiPlayerGoalManager_IO_LoadGoals(gMultiPlayerGoalManager, nullptr, reader);
-		}
+		MissionManager_LoadMissionScript(gMissionManager, nullptr, reader.get());
+		AIManager_IO_InitFromScript(gAIManager, nullptr, reader.get());
+		HumanMerchantArray_CleanMap_LoadTradeAgreements(gHumanMerchantArray, nullptr, reader.get());
+		MultiPlayerGoalManager_IO_LoadGoals(gMultiPlayerGoalManager, nullptr, reader.get());
 
 		CCallbackManager::sTheObjectPtr->ExecuteCallback(0x16, false, 1, 0, 0);
 #ifdef _DEBUG
 		DebugReportLoadedHumans(mapRoot, libraryFilename);
 #endif
 
-		if (rootMode)
-			NXBasics::CFile::FileSystem_SystemPathName_Clear("$maproot$");
+		// The world keeps its archive and any retained script until Game_ShutDown.
 
-		if (libraryMode)
-			NC2Logic::gGameStaticVars.mapFileLibrary = library;
+		if (library)
+			gGameStaticVars.mapFileLibrary = library.release();
 
-		if (reader != NC2Logic::gGameStaticVars.retainedMapIni)
-			ReleaseIni(reader);
+		if (reader.get() == gGameStaticVars.retainedMapIni)
+			reader.release();
 
 		if (enableTime)
 			GameTime_Reset(true);

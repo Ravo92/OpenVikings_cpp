@@ -1,8 +1,8 @@
 #include "XGuiElementAccess.h"
 #include "C2LifetimeAccess.h"
 #include "C2ObjectLayout.h"
-#include "HardwareSpriteRenderer.h"
-#include "X2DDisplay.h"
+#include "render/SpriteSubmission.h"
+#include "render/Hud.h"
 #include "XBitmap.h"
 #include "XCrtFileAccess.h"
 #include "XGuiDesktop.h"
@@ -648,13 +648,16 @@ namespace NXBaseGui
 		l_Message_HandleKeyBoard(processInput);
 		l_WindowCloseList_Do();
 
-		const NRemaster::Rendering::CHardwareGuiFrame frame(mDisplayBitmap);
+		[[maybe_unused]] const auto frame = NRemaster::Rendering::BeginGuiFrame(mDisplayBitmap);
 
 		if (NXSys2DApp::IsRemasterHudBitmap(mDisplayBitmap))
 		{
 			constexpr std::uint32_t emptyHud = 0xFF000000;
 
-			if (!NRemaster::Rendering::TryClearHardwareHud(mDisplayBitmap, emptyHud))
+			bool cleared = false;
+			if constexpr (NRemaster::Rendering::HasHardwareSprites)
+				cleared = NRemaster::Rendering::TryClearHardwareHud(mDisplayBitmap, emptyHud);
+			if (!cleared)
 				mDisplayBitmap->Fill(emptyHud);
 		}
 		else if (clearBitmap)

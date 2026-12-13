@@ -348,7 +348,7 @@ namespace NXSysMisc
 		XWS_SystemMouseCursor_Show();
 		ClipCursor(nullptr);
 		auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
-		application->FlipToGDISurface();
+		application->ReleaseCursorForDialog();
 		const HWND windowHandle = application->GetWindowHandle();
 		char buffer[1000];
 		std::strcpy(buffer, message);
@@ -366,7 +366,7 @@ namespace NXSysMisc
 		XWS_SystemMouseCursor_Show();
 		ClipCursor(nullptr);
 		auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
-		application->FlipToGDISurface();
+		application->ReleaseCursorForDialog();
 		const HWND windowHandle = application->GetWindowHandle();
 		char buffer[1000];
 		NXBasics::Runtime_PrintStringN(buffer, sizeof(buffer) - 1, "%s\n\nFile %s - Line %d\n\n(press retry to debug)", message, sourceFile, line);
@@ -406,7 +406,7 @@ namespace NXSysMisc
 
 		ClipCursor(nullptr);
 		auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
-		application->FlipToGDISurface();
+		application->ReleaseCursorForDialog();
 		const HWND windowHandle = application->GetWindowHandle();
 
 		// The original builds a suffixed copy but displays the original message.

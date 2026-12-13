@@ -1,4 +1,3 @@
-#include "HardwareSpriteRenderer.h"
 #include "XGuiElementAccess.h"
 #include "C2CampaignStaticDataManager.h"
 #include "C2CleanMapsManager.h"
@@ -22,7 +21,6 @@
 #include "XGuiDesktop.h"
 #include "XNumericConstants.h"
 #include "XPalette.h"
-#include "XPaletteAccess.h"
 #include "XPicture.h"
 #include "XPictureAccess.h"
 
@@ -44,37 +42,8 @@ namespace NC2MainMenuGuiWorldElement
 	// Original function: FUN_004dac4e; remap the full destination, respecting its stride.
 	void WorldDisplayElement_l_Tool_DarkenBitmap_Do(const void* element, NXBasics::CBitmap* bitmap)
 	{
-		const std::int32_t depth = Read<std::int32_t>(bitmap, NC2Layout::BitmapStorageOffset::Depth);
-		const std::uint32_t width = Read<std::uint32_t>(bitmap, NC2Layout::BitmapStorageOffset::Width);
-		const std::uint32_t height = Read<std::uint32_t>(bitmap, NC2Layout::BitmapStorageOffset::Height);
-		const std::uint32_t stride = Read<std::uint32_t>(bitmap, NC2Layout::BitmapStorageOffset::RowPixelCount);
-
-		if (depth == 2)
-		{
-			auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
-			const auto* table = NXBasics::Palette_GetTrueColorTablePtr(Read<void*>(element, NC2Layout::MenuWorldElementOffset::DarkenPalette));
-
-			if (NRemaster::Rendering::SubmitHardwareRemap(bitmap, table))
-			{
-
-				return;
-			}
-
-			NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
-
-			for (std::uint32_t row = 0; row < height; ++row)
-			{
-				for (std::uint32_t column = 0; column < width; ++column)
-				{
-					const std::uint32_t pixel = pixels[column];
-					const std::uint32_t blue = pixel & NXBasics::IntegerRange::UInt8Maximum, green = (pixel >> 8) & NXBasics::IntegerRange::UInt8Maximum, red = (pixel >> 16) & NXBasics::IntegerRange::UInt8Maximum;
-					const std::uint32_t maximum = red > green ? red : green;
-					pixels[column] = table[maximum > blue ? maximum : blue];
-				}
-
-				pixels += stride;
-			}
-		}
+		auto* palette = Read<NXBasics::CPalette*>(element, NC2Layout::MenuWorldElementOffset::DarkenPalette);
+		bitmap->RemapBrightness(palette);
 	}
 
 	namespace

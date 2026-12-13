@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Test" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8C9C4312-B608-4E7C-ACD4-B2E771BCC6CD}</ProjectGuid>
+    <ProjectName>OpenVikingsTests</ProjectName>
+    <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
+    <Platform Condition="'$(Platform)'==''">x64</Platform>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TestName Condition="'$(TestName)'==''">WindowsDisplay</TestName>
+    <TargetName>$(TestName)</TargetName>
+  </PropertyGroup>
+  <Import Project="..\OpenVikings.Build.props" />
+  <PropertyGroup>
+    <IntDir>$(IntDir)$(TestName)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <SubSystem>Console</SubSystem>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="$(TestName).cpp" />
+    <ProjectReference Include="..\OpenVikings.vcxproj">
+      <Project>{C3C3FC57-2DAA-301C-E06A-DC27B640D387}</Project>
+      <GlobalPropertiesToRemove>TestName</GlobalPropertiesToRemove>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="Exists('$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets') and '$(_ZVcpkgCurrentInstalledDir)'==''" />
+
+  <!-- Each test owns a fresh process and its own engine singletons. -->
+  <ItemGroup>
+    <Check Include="BinkPlayback.cpp;BitmapExport.cpp;CommandLine.cpp;FileCompressor.cpp;GameMedia.cpp;GameStartup.cpp" />
+    <Check Include="MusicLifecycle.cpp;RemasterLog.cpp;SoftwareTerrain.cpp;SoundEffects.cpp" />
+    <Check Include="TextEncoding.cpp;UnicodeFont.cpp;WindowsDisplay.cpp" />
+    <Check Include="NativeMenu.cpp" Condition="'$(OV_CULTURES2_DIR)'!=''" />
+  </ItemGroup>
+  <Target Name="Test">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="RunTest"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);TestName=%(Check.Filename)" />
+  </Target>
+  <Target Name="RunTest" DependsOnTargets="Build">
+    <PropertyGroup>
+      <TestDirectory>$(OutDir)</TestDirectory>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(TestName)'=='NativeMenu'">
+      <TestDirectory>$(OV_CULTURES2_DIR)</TestDirectory>
+      <OV_GAME_LANGUAGE Condition="'$(OV_GAME_LANGUAGE)'==''">1</OV_GAME_LANGUAGE>
+      <TestArguments>&quot;$(OV_GAME_LANGUAGE)&quot;</TestArguments>
+    </PropertyGroup>
+    <Error Condition="'$(TestName)'=='NativeMenu' and !Exists('$(TestDirectory)\DataX\Libs\data0001.lib')"
+           Text="Set OV_CULTURES2_DIR to the Cultures 2 directory containing DataX." />
+    <Message Text="Running $(TestName) ($(Platform) $(Configuration))" Importance="high" />
+    <Exec Command="&quot;$(TargetPath)&quot; $(TestArguments)" WorkingDirectory="$(TestDirectory)" Timeout="90000" />
+  </Target>
+</Project>

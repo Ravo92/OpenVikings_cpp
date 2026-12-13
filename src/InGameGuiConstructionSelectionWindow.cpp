@@ -24,7 +24,7 @@
 
 #include <array>
 #include <cstring>
-#include <Windows.h>
+#include "platform/Clock.h"
 
 namespace NC2InGameGuiMiscWindows
 {
@@ -143,7 +143,7 @@ namespace NC2InGameGuiMiscWindows
 		}
 		else if (command == SwitchIds::ConstructionSelectionCommand::Refresh)
 		{
-			if (timeGetTime() > Read<std::uint32_t>(window, NC2Layout::ConstructionSelectionWindowOffset::LastRefreshTime) + NC2Runtime::ConstructionSelectionLimits::RefreshIntervalMillisecondsUnsigned)
+			if (NRemaster::Platform::Milliseconds() > Read<std::uint32_t>(window, NC2Layout::ConstructionSelectionWindowOffset::LastRefreshTime) + NC2Runtime::ConstructionSelectionLimits::RefreshIntervalMillisecondsUnsigned)
 				ConstructionSelectionWindow_l_GuiButtons_UpdateListBox(window);
 
 			if (Read<std::uint32_t>(window, NC2Layout::ConstructionSelectionWindowOffset::SpecialItemType) != 0 && Read<std::uint32_t>(window, NC2Layout::ConstructionSelectionWindowOffset::CachedHouseCount) == 1)
@@ -377,7 +377,7 @@ namespace NC2InGameGuiMiscWindows
 
 		NXBasics::Runtime_Free(entries);
 		NC2InGameGuiBaseListBox::BaseListBoxElement_ScrollOffset_Set(list, 0, scroll);
-		Write<std::uint32_t>(window, NC2Layout::ConstructionSelectionWindowOffset::LastRefreshTime, timeGetTime());
+		Write<std::uint32_t>(window, NC2Layout::ConstructionSelectionWindowOffset::LastRefreshTime, NRemaster::Platform::Milliseconds());
 	}
 }
 

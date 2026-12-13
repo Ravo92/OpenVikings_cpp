@@ -126,9 +126,9 @@ namespace NC2InGameGuiMiscWindows
 	// Original function: FUN_004a5275; strings are independently owned by this window.
 	void MissionInfoWindow_l_Briefing_FreeData(void* window)
 	{
-		if (Read<std::uint8_t>(window, NC2Layout::MissionInfoWindowOffset::OwnsGoalStrings) != 0 && Read<void*>(window, NC2Layout::MissionInfoWindowOffset::GoalStrings) != nullptr)
+		if (Read<std::uint8_t>(window, NC2Layout::MissionInfoWindowOffset::OwnsGoalStrings) != 0)
 		{
-			DeleteStorable(Read<void*>(window, NC2Layout::MissionInfoWindowOffset::GoalStrings));
+			delete Read<NXBasics::CStringArray*>(window, NC2Layout::MissionInfoWindowOffset::GoalStrings);
 			Write<void*>(window, NC2Layout::MissionInfoWindowOffset::GoalStrings, nullptr);
 		}
 
@@ -192,9 +192,9 @@ namespace NC2InGameGuiMiscWindows
 			lsUserCallbackMapDisplayEnginePtr = nullptr;
 		}
 
-		DeleteStorable(lsUserCallbackMapDisplayBitmapPtr);
+		delete lsUserCallbackMapDisplayBitmapPtr;
 		lsUserCallbackMapDisplayBitmapPtr = nullptr;
-		DeleteStorable(lsUserCallbackHumanDisplayBitmapPtr);
+		delete lsUserCallbackHumanDisplayBitmapPtr;
 		lsUserCallbackHumanDisplayBitmapPtr = nullptr;
 		Write(window, NC2Layout::GuiBaseElementOffset::VirtualTable, NC2InGameGuiBase::gBaseToolWindowVirtualTable + 0);
 		NXBaseGui::BaseWindow_Destruct(window);

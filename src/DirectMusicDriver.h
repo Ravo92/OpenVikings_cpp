@@ -3,9 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 
-// Statically linked subset of the game's gedx8 music interface.
-// Win32 uses the supplied COM reconstruction; x64 uses native PCM synthesis.
-// The caller owns the COM apartment and calls this interface on its music thread.
+// The music worker owns driver instances, cached segments and audiopaths.
+// Win32 uses a COM apartment. Windows x64 and Linux synthesize original scores
+// with dmusic, delivering PCM via WinMM and SDL respectively.
+// Stop the output stream before retiring the synthesizer or its driver.
 namespace NDirectMusicDriver
 {
 	using u8 = std::uint8_t;

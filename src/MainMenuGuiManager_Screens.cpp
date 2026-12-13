@@ -1,3 +1,4 @@
+#include "NetworkSessionAccess.h"
 #include "InGameGuiStorage.h"
 #include "SkirmishMenu.h"
 #include "GameSetupMenu.h"
@@ -19,7 +20,6 @@
 #include "MainMenuGuiManager.h"
 #include "MainMenuGuiManager_Access.h"
 #include "MasterControlProgram.h"
-#include "NetworkShutdown.h"
 #include "SwitchIdentifiers.h"
 #include "XBasicTypes.h"
 #include "XNumericConstants.h"
@@ -192,7 +192,9 @@ namespace NC2MainMenuGuiManager
 				Write<std::uint8_t>(element, NC2Layout::GuiTextButtonOffset::DisabledFlag, mStaticVars.singlePlayerDisabled);
 				add(element);
 				AdvanceRow(rectangle, 20);
-				button(rectangle, 2, 3, 0x138C);
+				element = CreateButton(rectangle, 2, 3, 0x138C, owner, StringTool_GetMainMenuStringPtr);
+				Write<std::uint8_t>(element, NC2Layout::GuiTextButtonOffset::DisabledFlag, !NNetwork::HasTransport);
+				add(element);
 				AdvanceRow(rectangle, 30);
 				button(rectangle, 6, 7, 0x138D);
 				AdvanceRow(rectangle, 10);
@@ -651,7 +653,7 @@ namespace NC2MainMenuGuiManager
 					rectangle.width = 660;
 					rectangle.height = 250;
 					void* list = CreateListBox(rectangle);
-					Tool_Options_FillSavegameListboxForLoading(list, owner, 0x13AE, true, Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::LobbySavegameId), false);
+					Tool_Options_FillSavegameListboxForLoading(list, owner, 0x13AE, true, lobbyData.savegameId, false);
 					attachList(rectangle, list);
 					button(back, 0x79, 0x7A, 0x13A9);
 					break;
@@ -745,7 +747,7 @@ namespace NC2MainMenuGuiManager
 								                                   0x13AA, owner);
 								SetButtonValue(element, reinterpret_cast<std::uintptr_t>(&map->guid));
 
-								if (reinterpret_cast<const NC2Logic::SCleanMapGuid*>(lobbyData + 4)->IsEqualTo(map->guid))
+								if (lobbyData.mapGuid.IsEqualTo(map->guid))
 									Write<std::uint8_t>(element, NC2Layout::GuiTextButtonOffset::SelectedFlag, 1);
 
 								BaseListBoxElement_Element_Add(list, nullptr, element);
@@ -782,7 +784,7 @@ namespace NC2MainMenuGuiManager
 
 						if (allocation != nullptr)
 						{
-							const bool selected = Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::LobbyDifficulty) == index;
+							const bool selected = lobbyData.difficulty == index;
 							const char* tooltip = NRemaster::GameSetup::IsLocal(*this) ? nullptr : StringTool_GetOdin001StringPtr(0x1C + index * 2);
 							const char* caption = NRemaster::GameSetup::IsLocal(*this) ? NRemaster::GameSetup::DifficultyName(index) : StringTool_GetOdin001StringPtr(0x1B + index * 2);
 							element = NC2InGameGuiBase::BaseToolTextButton_ConstructToggleWithToolTip(allocation, nullptr, &rectangle, caption, tooltip, 0x13AB + index, owner, selected);
@@ -798,6 +800,9 @@ namespace NC2MainMenuGuiManager
 					break;
 				}
 
+				if constexpr (!NNetwork::HasTransport)
+					break;
+
 				if (lobbyValue != 0)
 					break;
 
@@ -807,7 +812,7 @@ namespace NC2MainMenuGuiManager
 				heading(players, 0x65);
 				players.y = AddCoordinate(players.y, players.height);
 
-				for (std::uint32_t index = 0; index < Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::PlayerCount); ++index)
+				for (std::uint32_t index = 0; index < networkPlayers.count; ++index)
 				{
 					char description[260];
 					Network_FormatPlayerDescription(index, description);
@@ -818,10 +823,10 @@ namespace NC2MainMenuGuiManager
 					                                   },
 					                                   0x13B1, owner);
 					Write(this, NC2Layout::MainMenuManagerOffset::PlayerButtons + index * NC2Layout::RecordSize::GuiElementPointer, element);
-					const auto id = Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::FirstPlayerId + index * NC2Layout::RecordSize::MenuNetworkPlayerUnsigned);
+					const auto id = networkPlayers.rows[index].networkPlayerId;
 					SetButtonValue(element, id);
 
-					if (id == Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::SelectedPlayerId))
+					if (id == networkPlayers.selectedPlayerId)
 						Write<std::uint8_t>(element, NC2Layout::GuiTextButtonOffset::SelectedFlag, 1);
 
 					Write<std::uint8_t>(element, NC2Layout::GuiTextButtonOffset::DisabledFlag, !NNetwork::Network_IsHost());
@@ -833,7 +838,7 @@ namespace NC2MainMenuGuiManager
 				{
 					players.y = AddCoordinate(players.y, 5);
 					void* element = CreateButton(players, 0x66, 0x67, 0x13B2, owner, StringTool_GetMainMenuStringPtr);
-					const auto index = Network_GetPlayerListIndex(Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::SelectedPlayerId));
+					const auto index = Network_GetPlayerListIndex(networkPlayers.selectedPlayerId);
 
 					if (index == NXBasics::IntegerRange::UInt32Maximum || Read<std::uint8_t>(this, NC2Layout::MainMenuManagerOffset::FirstPlayerHostFlag + index * NC2Layout::RecordSize::MenuNetworkPlayerUnsigned) != 0)
 						Write<std::uint8_t>(element, NC2Layout::GuiTextButtonOffset::DisabledFlag, 1);
@@ -892,12 +897,15 @@ namespace NC2MainMenuGuiManager
 			}
 			case SwitchIds::MainMenuScreen::PlayerConfiguration:
 			{
+				if constexpr (!NNetwork::HasTransport)
+					break;
+
 				heading(title, 0x82);
 				auto rectangle = content;
 				heading(rectangle, 0x83);
 				rectangle.y = AddCoordinate(rectangle.y, rectangle.height);
 
-				for (std::uint32_t index = 0; index < Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::PlayerCount); ++index)
+				for (std::uint32_t index = 0; index < networkPlayers.count; ++index)
 				{
 					char description[260];
 					Network_FormatPlayerDescription(index, description);
@@ -908,7 +916,7 @@ namespace NC2MainMenuGuiManager
 					                                   },
 					                                   0x13B1, owner);
 					Write(this, NC2Layout::MainMenuManagerOffset::PlayerButtons + index * NC2Layout::RecordSize::GuiElementPointer, element);
-					SetButtonValue(element, Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::FirstPlayerId + index * NC2Layout::RecordSize::MenuNetworkPlayerUnsigned));
+					SetButtonValue(element, networkPlayers.rows[index].networkPlayerId);
 					add(element);
 					AdvanceRow(rectangle, 5);
 				}
