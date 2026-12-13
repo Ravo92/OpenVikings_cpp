@@ -1,5 +1,14 @@
 # OpenVikings Remaster Changelog
 
+## 2026-12-13 · 02:03 CET
+
+OpenVikings now uses Direct3D 11 hardware rendering by default.
+
+- The GPU draws terrain, sprites, the minimap and interface elements. You can choose Hardware or Software in Graphics settings.
+- Switching between normal and zoomed-out views can reuse drawing buffers to reduce pauses.
+- A click that advances the title screen starts the intro without skipping it while the button is held.
+- Byzantine bakeries have more room to find a valid starting position in local Skirmish games.
+
 ## 2026-11-06 · 02:18 CET
 
 Computer villages establish their essential workforce before assigning extra jobs.
