@@ -8,6 +8,7 @@
 #include "C2ObjectLayout.h"
 #include "GouraudShader.h"
 #include "HardwareTerrainRenderer.h"
+#include "RendererFrameProfile.h"
 #include "XBitmap.h"
 #include "XNumericConstants.h"
 #include "XPalette.h"
@@ -401,6 +402,7 @@ namespace NC2E2
 	// Original function: FUN_00491de2.
 	void Display_l_DE_DrawQuadrangleField_MigMag(void* display, const std::int16_t* rectangle, NXBasics::CBitmap* bitmap, const I* pixelPoint)
 	{
+		const NRemaster::Rendering::CFramePhaseScope profile(NRemaster::Rendering::EFramePhase::Terrain);
 		// Submit terrain in order before the following landscape draws.
 		const NRemaster::Rendering::CTerrainPass terrainPass(bitmap);
 		std::int16_t point[2]{ };

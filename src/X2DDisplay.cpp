@@ -5,6 +5,7 @@
 #include "XMMouseManager.h"
 #include "XPixelFormatConverter.h"
 #include "RemasterLog.h"
+#include "RendererFrameProfile.h"
 #include "HardwareTerrainRenderer.h"
 #include "HardwareSpriteRenderer.h"
 #include "MasterPropertyManager.h"
@@ -529,6 +530,8 @@ namespace NXSys2DApp
 			graphics.verifyRenderInfo = properties->Property_GetIntegerValue("gfx_renderer_verify") != 0;
 		}
 
+		NRemaster::Rendering::EnableFrameProfile(properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0);
+
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);
 		graphics.hardwareDevice = SUCCEEDED(result);
@@ -676,6 +679,7 @@ namespace NXSys2DApp
 		auto& graphics = *mGraphics;
 		graphics.terrain.reset();
 		graphics.sprites.reset();
+		NRemaster::Rendering::EnableFrameProfile(false);
 
 		if (graphics.context != nullptr)
 			graphics.context->ClearState();
@@ -841,6 +845,7 @@ namespace NXSys2DApp
 			return false;
 
 		std::memset(pixels, 0, bytes);
+		NRemaster::Rendering::ResetFrameProfile();
 		NXBasics::Runtime_Free(mPixels);
 		mPixels = pixels;
 		mWidth = width;
@@ -991,6 +996,8 @@ namespace NXSys2DApp
 	{
 		if (mPixels == nullptr || IsIconic(mWindowHandle) || !IsWindowVisible(mWindowHandle))
 		{
+			NRemaster::Rendering::ResetFrameProfile();
+
 			if (mGraphics != nullptr)
 			{
 				mGraphics->diagnosticWindowStart = 0;
@@ -1099,7 +1106,10 @@ namespace NXSys2DApp
 		if (graphics.showRenderInfo)
 			DrawRenderInfo(area, hardwareWorld, showHud, hudImage != nullptr);
 
+		NRemaster::Rendering::CFramePhaseScope presentProfile(NRemaster::Rendering::EFramePhase::Present);
 		const HRESULT result = graphics.swapChain->Present(PresentSyncInterval, 0);
+		presentProfile.End();
+		NRemaster::Rendering::LogFrameProfile(mWidth, mHeight, hardwareWorld, hudImage != nullptr, mVideoActive, graphics.verifyRenderInfo, static_cast<std::uint32_t>(result));
 
 		if (NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
 		{

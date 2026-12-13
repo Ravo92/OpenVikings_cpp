@@ -1330,7 +1330,7 @@ namespace NC2E2
 		Display_WriteField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
 
 		if (gCachedScrollDisplay == display)
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=35 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=36 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
 	}
 
 	// Original function: FUN_0048150e

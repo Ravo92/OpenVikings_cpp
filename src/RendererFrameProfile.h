@@ -1,0 +1,36 @@
+#pragma once
+
+#include <cstdint>
+
+namespace NRemaster::Rendering
+{
+	enum class EFramePhase : std::uint8_t
+	{
+		Terrain,
+		TerrainInputs,
+		TerrainSubmit,
+		Sprites,
+		Readback,
+		ReadbackQueue,
+		Present,
+		Count
+	};
+
+	class CFramePhaseScope
+	{
+	  public:
+		explicit CFramePhaseScope(EFramePhase phase) noexcept;
+		~CFramePhaseScope();
+		CFramePhaseScope(const CFramePhaseScope&) = delete;
+		CFramePhaseScope& operator=(const CFramePhaseScope&) = delete;
+		void End() noexcept;
+
+	  private:
+		EFramePhase mPrevious = EFramePhase::Count;
+		bool mActive = false;
+	};
+
+	void EnableFrameProfile(bool enabled) noexcept;
+	void ResetFrameProfile() noexcept;
+	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, std::uint32_t presentStatus) noexcept;
+}

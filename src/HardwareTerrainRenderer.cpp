@@ -7,6 +7,7 @@
 #include "GouraudShader.h"
 #include "MasterPropertyManager.h"
 #include "RemasterLog.h"
+#include "RendererFrameProfile.h"
 #include "X2DApplication.h"
 #include "X2DDisplay.h"
 #include "XBitmap.h"
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <unordered_map>
 #include <vector>
 
 namespace NRemaster::Rendering
@@ -29,6 +31,8 @@ namespace NRemaster::Rendering
 		using Microsoft::WRL::ComPtr;
 		using namespace NToolGouraudShader;
 		CTerrainRenderer* gActiveTerrain = nullptr;
+		constexpr UINT MaximumScanlineBufferBytes = 32u * 1024u * 1024u;
+		constexpr std::size_t MaximumCachedInputs = 128;
 
 		// Integer pixel arithmetic deliberately follows Shade in GouraudShader.cpp.
 		// Scan conversion, clipping and triangle order remain on the original path.
@@ -123,6 +127,15 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			ComPtr<ID3D11ShaderResourceView> view;
 		};
 
+		struct SCachedInput
+		{
+			std::vector<std::uint8_t> bytes;
+			ComPtr<ID3D11ShaderResourceView> view;
+			DXGI_FORMAT format;
+			UINT stride;
+			std::uint64_t lastUse;
+		};
+
 		struct SConstants
 		{
 			std::uint32_t baseRow, rowCount, firstY, mode;
@@ -150,13 +163,21 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		ComPtr<ID3D11DeviceContext> context;
 		ComPtr<ID3D11ComputeShader> shader;
 		ComPtr<ID3D11Buffer> constants;
+		ComPtr<ID3D11Buffer> scanlineBuffer;
+		ComPtr<ID3D11ShaderResourceView> scanlineView;
+		UINT scanlineCapacity = 0;
+		std::unordered_map<const void*, SCachedInput> cachedInputs;
+		std::uint64_t inputUse = 0;
 		CBitmapRenderer* bitmaps = nullptr;
 		std::vector<SCommand> commands;
 		std::vector<SScanline> rows;
 		NXBasics::CBitmap* bitmap = nullptr;
 		bool disabled = false;
+		bool reuseInputs = true, scanlineGrowthFailed = false;
 		ULONGLONG summaryStart = 0, renderMilliseconds = 0;
 		std::uint64_t completedPasses = 0, completedCommands = 0;
+		std::uint64_t scanlineUpdates = 0, scanlineAllocations = 0, immutableScanlines = 0, scanlineBytes = 0;
+		std::uint64_t assetHits = 0, assetUploads = 0, assetUploadBytes = 0, assetEvictions = 0;
 
 		bool Initialize()
 		{
@@ -184,16 +205,16 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (!Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "shader"))
 				return false;
 
-			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "integer compute shader; feature_level=0x%X", static_cast<unsigned>(device->GetFeatureLevel()));
+			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "revision=36 feature_level=0x%X reuse_inputs=%u", static_cast<unsigned>(device->GetFeatureLevel()), static_cast<unsigned>(reuseInputs));
 
 			return true;
 		}
 
-		ComPtr<ID3D11ShaderResourceView> MakeInput(const void* data, UINT bytes, DXGI_FORMAT format, UINT stride)
+		ComPtr<ID3D11ShaderResourceView> MakeInput(const void* data, UINT bytes, DXGI_FORMAT format, UINT stride, ComPtr<ID3D11Buffer>* retained = nullptr)
 		{
 			D3D11_BUFFER_DESC buffer{ };
 			buffer.ByteWidth = bytes;
-			buffer.Usage = D3D11_USAGE_IMMUTABLE;
+			buffer.Usage = retained == nullptr ? D3D11_USAGE_IMMUTABLE : D3D11_USAGE_DEFAULT;
 			buffer.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			buffer.StructureByteStride = format == DXGI_FORMAT_UNKNOWN ? stride : 0;
 			buffer.MiscFlags = format == DXGI_FORMAT_UNKNOWN ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : 0;
@@ -201,14 +222,134 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			ComPtr<ID3D11Buffer> resource;
 			ComPtr<ID3D11ShaderResourceView> view;
 
-			if (!Check(device->CreateBuffer(&buffer, &initial, &resource), "input_buffer"))
+			const auto allocated = device->CreateBuffer(&buffer, data != nullptr ? &initial : nullptr, &resource);
+
+			if (FAILED(allocated))
+			{
+				if (retained == nullptr)
+					Check(allocated, "input_buffer");
+
 				return view;
+			}
 
 			D3D11_SHADER_RESOURCE_VIEW_DESC description{ };
 			description.Format = format;
 			description.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 			description.Buffer.NumElements = bytes / stride;
-			Check(device->CreateShaderResourceView(resource.Get(), &description, &view), "input_view");
+			const auto bound = device->CreateShaderResourceView(resource.Get(), &description, &view);
+
+			if (FAILED(bound))
+			{
+				if (retained == nullptr)
+					Check(bound, "input_view");
+
+				return { };
+			}
+
+			if (retained != nullptr)
+				*retained = std::move(resource);
+
+			return view;
+		}
+
+		ComPtr<ID3D11ShaderResourceView> MakeScanlineInput(UINT bytes)
+		{
+			scanlineBytes += bytes;
+
+			if (reuseInputs && bytes <= MaximumScanlineBufferBytes)
+			{
+				if (scanlineCapacity < bytes && !scanlineGrowthFailed)
+				{
+					constexpr UINT stride = sizeof(SScanline);
+					UINT elements = 64;
+
+					while (elements < bytes / stride)
+					{
+						elements *= 2;
+					}
+
+					const auto capacity = (std::min)(elements, MaximumScanlineBufferBytes / stride) * stride;
+					auto view = MakeInput(nullptr, capacity, DXGI_FORMAT_UNKNOWN, stride, &scanlineBuffer);
+
+					if (view != nullptr)
+					{
+						scanlineView = std::move(view);
+						scanlineCapacity = capacity;
+						++scanlineAllocations;
+					}
+					else
+					{
+						scanlineGrowthFailed = true;
+						Logging::Event(Logging::ECategory::Renderer, "terrain_scanline_reuse_unavailable", "revision=36 requested_bytes=%u; using immutable inputs for larger passes", capacity);
+					}
+				}
+
+				if (scanlineCapacity >= bytes)
+				{
+					// Update the valid prefix after any earlier draws using the same resource.
+					const D3D11_BOX area{ 0, 0, 0, bytes, 1, 1 };
+					context->UpdateSubresource(scanlineBuffer.Get(), 0, &area, rows.data(), 0, 0);
+					++scanlineUpdates;
+
+					return scanlineView;
+				}
+			}
+
+			++immutableScanlines;
+
+			return MakeInput(rows.data(), bytes, DXGI_FORMAT_UNKNOWN, sizeof(SScanline));
+		}
+
+		ComPtr<ID3D11ShaderResourceView> MakeAssetInput(const void* source, const void* data, UINT bytes, DXGI_FORMAT format, UINT stride)
+		{
+			if (reuseInputs)
+			{
+				auto found = cachedInputs.find(source);
+
+				// An address can survive a palette update or be recycled for a new texture.
+
+				if (found != cachedInputs.end() && found->second.format == format && found->second.stride == stride && found->second.bytes.size() == bytes && std::memcmp(found->second.bytes.data(), data, bytes) == 0)
+				{
+					found->second.lastUse = ++inputUse;
+					++assetHits;
+
+					return found->second.view;
+				}
+			}
+
+			auto view = MakeInput(data, bytes, format, stride);
+
+			if (view == nullptr)
+				return view;
+
+			++assetUploads;
+			assetUploadBytes += bytes;
+
+			if (reuseInputs)
+			{
+				try
+				{
+					const auto* first = static_cast<const std::uint8_t*>(data);
+					SCachedInput input{ std::vector<std::uint8_t>(first, first + bytes), view, format, stride, ++inputUse };
+
+					if (cachedInputs.size() >= MaximumCachedInputs && cachedInputs.find(source) == cachedInputs.end())
+					{
+						const auto oldest = std::min_element(cachedInputs.begin(), cachedInputs.end(), [](const auto& a, const auto& b)
+						                                     {
+
+							                                     return a.second.lastUse < b.second.lastUse;
+						                                     });
+						cachedInputs.erase(oldest);
+						++assetEvictions;
+					}
+
+					cachedInputs.insert_or_assign(source, std::move(input));
+				}
+				catch (const std::bad_alloc&)
+				{
+					// The current pass owns its uploaded view even when retention fails.
+				}
+			}
 
 			return view;
 		}
@@ -241,7 +382,8 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (rows.size() > (std::numeric_limits<UINT>::max)() / sizeof(SScanline))
 				return false;
 
-			auto scanlines = MakeInput(rows.data(), static_cast<UINT>(rows.size() * sizeof(SScanline)), DXGI_FORMAT_UNKNOWN, sizeof(SScanline));
+			CFramePhaseScope inputProfile(EFramePhase::TerrainInputs);
+			auto scanlines = MakeScanlineInput(static_cast<UINT>(rows.size() * sizeof(SScanline)));
 
 			if (scanlines == nullptr)
 				return false;
@@ -279,7 +421,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 					upload = snapshot;
 				}
 
-				auto view = MakeInput(upload, palette != nullptr ? 1024 : 65536, palette != nullptr ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R8_UINT, palette != nullptr ? 4 : 1);
+				auto view = MakeAssetInput(source, upload, palette != nullptr ? 1024 : 65536, palette != nullptr ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R8_UINT, palette != nullptr ? 4 : 1);
 
 				if (view == nullptr)
 					return missing;
@@ -335,9 +477,12 @@ void CS(uint3 id : SV_DispatchThreadID) {
 				}
 			};
 
+			inputProfile.End();
+
 			if (!bitmaps->Commit(target, dirty, std::move(software), info))
 				return false;
 
+			CFramePhaseScope submitProfile(EFramePhase::TerrainSubmit);
 			ID3D11ShaderResourceView* empty = nullptr;
 			context->PSSetShaderResources(0, 1, &empty);
 			context->CSSetShader(shader.Get(), nullptr, 0);
@@ -354,6 +499,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			}
 
 			Unbind();
+			submitProfile.End();
 			bitmaps->CheckpointIfFull();
 
 			return true;
@@ -390,6 +536,8 @@ void CS(uint3 id : SV_DispatchThreadID) {
 	{
 		mState->device = device;
 		mState->context = context;
+		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+		mState->reuseInputs = properties == nullptr || properties->Property_GetIntegerValue("gfx_terrain_immutable_inputs") == 0;
 	}
 
 	CTerrainRenderer::~CTerrainRenderer() = default;
@@ -517,6 +665,9 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (finished - mState->summaryStart >= 5000)
 			{
 				Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_summary", "passes=%llu commands=%llu submit_ms=%llu elapsed_ms=%llu", static_cast<unsigned long long>(mState->completedPasses), static_cast<unsigned long long>(mState->completedCommands), static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(finished - mState->summaryStart));
+				Logging::Event(Logging::ECategory::Renderer, "terrain_input_summary", "revision=36 reuse_inputs=%u scanline_updates=%llu scanline_allocations=%llu immutable_scanlines=%llu scanline_bytes=%llu scanline_capacity_bytes=%u asset_hits=%llu asset_uploads=%llu asset_upload_bytes=%llu asset_evictions=%llu retained_inputs=%zu", static_cast<unsigned>(mState->reuseInputs), static_cast<unsigned long long>(mState->scanlineUpdates), static_cast<unsigned long long>(mState->scanlineAllocations), static_cast<unsigned long long>(mState->immutableScanlines), static_cast<unsigned long long>(mState->scanlineBytes), mState->scanlineCapacity, static_cast<unsigned long long>(mState->assetHits), static_cast<unsigned long long>(mState->assetUploads), static_cast<unsigned long long>(mState->assetUploadBytes), static_cast<unsigned long long>(mState->assetEvictions), mState->cachedInputs.size());
+				mState->scanlineUpdates = mState->scanlineAllocations = mState->immutableScanlines = mState->scanlineBytes = 0;
+				mState->assetHits = mState->assetUploads = mState->assetUploadBytes = mState->assetEvictions = 0;
 				mState->summaryStart = finished;
 				mState->completedPasses = mState->completedCommands = mState->renderMilliseconds = 0;
 			}
