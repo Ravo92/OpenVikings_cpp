@@ -49,7 +49,11 @@ namespace NMasterControlProgram
 			}
 
 			auto* sound = ::new (storage) NDSManager::CManager(application.GetWindowHandle(), true);
-			sound->Quality_Set(properties.Property_GetIntegerValue("fx_quality", 1));
+
+			if constexpr (NDSManager::HasSoundQualitySelection)
+			{
+				sound->Quality_Set(properties.Property_GetIntegerValue("fx_quality", 1));
+			}
 
 			if (properties.Property_DoesExists("fx_volume"))
 				sound->MainVolume_Set(properties.Property_GetIntegerValue("fx_volume"));

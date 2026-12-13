@@ -306,8 +306,10 @@ namespace NC2InGameGuiMiscWindows
 				const bool softwareMouse = Read<std::uint8_t>(manager, NC2Layout::InGameGuiManagerOffset::SoftwareMouse) != 0;
 				button({ 4, 348, 244, 18 }, 0x3E, SwitchIds::OptionsWindowCommand::SoftwareMouse, true, softwareMouse);
 				button({ 250, 348, 244, 18 }, 0x3F, SwitchIds::OptionsWindowCommand::HardwareMouse, true, !softwareMouse);
+
 				if constexpr (!NRemaster::Rendering::HasHardwareTerrain)
 					break;
+
 				text({ 4, 372, 458, 14 }, 0, "Renderer");
 				const bool hardwareRenderer = NRemaster::Rendering::IsHardwareRendererSelected();
 				button({ 4, 388, 228, 18 }, 0, SwitchIds::OptionsWindowCommand::HardwareRenderer, true, hardwareRenderer, "Hardware");
@@ -324,17 +326,22 @@ namespace NC2InGameGuiMiscWindows
 				{
 					text({ 4, y, 492, 14 }, 0x41);
 					y += 16;
-					const auto quality = Read<std::uint32_t>(sound, NC2Layout::DirectSoundManagerOffset::Quality);
 
-					for (std::uint32_t index = 0; index < 3; ++index)
+					if constexpr (NDSManager::HasSoundQualitySelection)
 					{
-						button({ 4 + static_cast<std::int32_t>(index) * 70, y, 68, 18 }, 0x42 + index, SwitchIds::OptionsWindowCommand::SoundQualityLow + index, true, quality == index);
+						const auto quality = Read<std::uint32_t>(sound, NC2Layout::DirectSoundManagerOffset::Quality);
+
+						for (std::uint32_t index = 0; index < 3; ++index)
+						{
+							button({ 4 + static_cast<std::int32_t>(index) * 70, y, 68, 18 }, 0x42 + index, SwitchIds::OptionsWindowCommand::SoundQualityLow + index, true, quality == index);
+						}
 					}
 
-					button({ 284, y, 68, 18 }, 0x50, SwitchIds::OptionsWindowCommand::SoundVolumeDown, false, false, "-", NC2GuiToolsBase::StringTool_GetGameGuiMainStringPtr(0x50));
+					constexpr std::int32_t volumeX = NDSManager::HasSoundQualitySelection ? 284 : 4;
+					button({ volumeX, y, 68, 18 }, 0x50, SwitchIds::OptionsWindowCommand::SoundVolumeDown, false, false, "-", NC2GuiToolsBase::StringTool_GetGameGuiMainStringPtr(0x50));
 					NXBasics::Runtime_PrintString(caption, "%d", Read<std::uint32_t>(sound, NC2Layout::DirectSoundManagerOffset::MainVolume));
-					text({ 354, y, 68, 18 }, 0, caption);
-					button({ 424, y, 68, 18 }, 0x51, SwitchIds::OptionsWindowCommand::SoundVolumeUp, false, false, "+", NC2GuiToolsBase::StringTool_GetGameGuiMainStringPtr(0x51));
+					text({ volumeX + 70, y, 68, 18 }, 0, caption);
+					button({ volumeX + 140, y, 68, 18 }, 0x51, SwitchIds::OptionsWindowCommand::SoundVolumeUp, false, false, "+", NC2GuiToolsBase::StringTool_GetGameGuiMainStringPtr(0x51));
 					y += 34;
 					text({ 4, y, 492, 14 }, 0x45);
 					y += 16;
@@ -378,6 +385,7 @@ namespace NC2InGameGuiMiscWindows
 				if (cd != nullptr && musicMode == NGameMusic::Mode::Disc)
 				{
 					const auto tracks = cd->ReadTrackCount();
+
 					if (tracks == 0)
 					{
 						text({ 4, y, 492, 14 }, 0x4F);
@@ -581,6 +589,7 @@ namespace NC2InGameGuiMiscWindows
 			case SwitchIds::OptionsWindowCommand::SoftwareRenderer:
 				if constexpr (!NRemaster::Rendering::HasHardwareTerrain)
 					break;
+
 				properties->Property_Add("gfx_renderer", true, command == SwitchIds::OptionsWindowCommand::HardwareRenderer ? 1 : 0, nullptr);
 				properties->Options_Save_InGame();
 
@@ -624,7 +633,7 @@ namespace NC2InGameGuiMiscWindows
 			case SwitchIds::OptionsWindowCommand::SoundQualityLow:
 			case SwitchIds::OptionsWindowCommand::SoundQualityMedium:
 			case SwitchIds::OptionsWindowCommand::SoundQualityHigh:
-				if (sound != nullptr)
+				if (NDSManager::HasSoundQualitySelection && sound != nullptr)
 				{
 					sound->Quality_Set(static_cast<std::int32_t>(command - SwitchIds::OptionsWindowCommand::SoundQualityLow));
 					properties->Options_Save_InGame();
@@ -654,6 +663,7 @@ namespace NC2InGameGuiMiscWindows
 				if ((command == SwitchIds::OptionsWindowCommand::DirectMusic && !NC2E2::Tool_Sound_IsDMUsable()) ||
 				    (command == SwitchIds::OptionsWindowCommand::CdMusic && !cd))
 					return false;
+
 				properties->Property_Add("music_mode", true, static_cast<std::int32_t>(command - 0x2971), nullptr);
 				properties->Options_Save_InGame();
 				NC2E2::WorldMusic_Update(NC2Logic::gGameTime.tick);
@@ -686,13 +696,22 @@ namespace NC2InGameGuiMiscWindows
 			case SwitchIds::OptionsWindowCommand::CdVolumeDown:
 			case SwitchIds::OptionsWindowCommand::CdVolumeUp:
 				if (!cd)
+				{
 					update = false;
+				}
 				else if (command == SwitchIds::OptionsWindowCommand::StartCdTrack)
+				{
 					cd->Start(commandData);
+				}
 				else if (command == SwitchIds::OptionsWindowCommand::StopCdTrack)
+				{
 					cd->Stop();
+				}
 				else
+				{
 					cd->SetVolume(cd->Volume() + (command == SwitchIds::OptionsWindowCommand::CdVolumeDown ? -5 : 5));
+				}
+
 				break;
 			case SwitchIds::OptionsWindowCommand::SortSavegamesByDate:
 				NC2Logic::gSavegamesManager->SortType_Set(2);

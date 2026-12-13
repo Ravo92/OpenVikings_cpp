@@ -5,6 +5,12 @@
 
 namespace NDSManager
 {
+#ifdef _WIN32
+	inline constexpr bool HasSoundQualitySelection = true;
+#else
+	inline constexpr bool HasSoundQualitySelection = false;
+#endif
+
 	struct SSoundDevice;
 	struct SSoundStorage;
 

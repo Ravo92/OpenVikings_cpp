@@ -450,7 +450,10 @@ namespace NXBasics
 		if constexpr (NRemaster::Rendering::HasHardwareSprites)
 		{
 			if (NRemaster::Rendering::SubmitHardwareDrawArea(bobManager, bobId, bitmap, x, y, colour, strength))
+			{
+
 				return;
+			}
 		}
 
 		NRemaster::Rendering::PrepareCpuAccess(bitmap, __FUNCTION__);

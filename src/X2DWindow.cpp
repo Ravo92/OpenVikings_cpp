@@ -11,7 +11,7 @@ namespace NXSys2DApp
 {
 	// Original function: FUN_0047b524
 	CWindow::CWindow(const SApplicationControl& control)
-		: mWindowHandle(nullptr), mApplicationActive(false), mWindowActive(false), mInitialized(false), mMouseCaptureSuspended(false), mDisplay(nullptr), mInstance(control.instance), mShowCommand(control.showCommand)
+	    : mWindowHandle(nullptr), mApplicationActive(false), mWindowActive(false), mInitialized(false), mMouseCaptureSuspended(false), mDisplay(nullptr), mInstance(control.instance), mShowCommand(control.showCommand)
 	{
 		static_assert(offsetof(CWindow, mDisplay) == (sizeof(void*) == 8 ? 0x10 : 0x08));
 		static_assert(offsetof(CWindow, mInstance) == (sizeof(void*) == 8 ? 0x18 : 0x0C));

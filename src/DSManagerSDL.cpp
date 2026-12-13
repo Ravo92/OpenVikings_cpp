@@ -68,15 +68,15 @@ namespace NDSManager
 		}
 	}
 
-	SSoundDevice* SoundDevice_Open(void*, SSoundFormat format)
+	SSoundDevice* SoundDevice_Open(void*, SSoundFormat)
 	{
 		std::unique_ptr<SSoundDevice> device(new (std::nothrow) SSoundDevice{ });
 
 		if (!device || !SDL_InitSubSystem(SDL_INIT_AUDIO))
 			return nullptr;
 
-		const SDL_AudioSpec spec{ format.bitsPerSample == 8 ? SDL_AUDIO_U8 : SDL_AUDIO_S16, static_cast<int>(format.channels), static_cast<int>(format.sampleRate) };
-		device->id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+		// SDL mixes the effects at the output device's native format.
+		device->id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
 
 		if (!device->id)
 		{

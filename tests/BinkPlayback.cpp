@@ -22,30 +22,39 @@ namespace
 		std::ofstream out("One Frame.BIK", std::ios::binary);
 		out.write(reinterpret_cast<const char*>(movie), sizeof(movie));
 		out.close();
+
 		if (!out)
 			return 1;
 
 		NRemaster::gGameVariant = NRemaster::EGameVariant::Cultures2;
 		NVideo::CVideoPlayer player;
+
 		if (player.Open("missing.bik", true) || player.IsPlaying())
 			return 2;
+
 		if (!player.Open("one frame.BIK", true) || player.IsPlaying())
 			return 3;
 
 		for (int pass = 0; pass < 2; ++pass)
 		{
 			player.Start();
+
 			if (!player.IsPlaying())
 				return 4;
+
 			player.Stop();
+
 			if (player.IsPlaying())
 				return 5;
 		}
 
 		player.Start();
+
 		if (!player.IsPlaying() || player.Open("missing.bik", false) || player.IsPlaying())
 			return 6;
+
 		player.Start();
+
 		return player.IsPlaying() ? 7 : 0;
 	}
 }
@@ -56,11 +65,14 @@ int main()
 	const auto previous = fs::current_path();
 	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
 	const auto directory = fs::temp_directory_path() / ("ov-video-" + std::to_string(stamp));
+
 	if (!fs::create_directory(directory))
 		return 8;
+
 	fs::current_path(directory);
 	const int result = Exercise();
 	fs::current_path(previous);
 	fs::remove_all(directory);
+
 	return NVideo::CVideoPlayer::sTheObjectPtr ? 9 : result;
 }

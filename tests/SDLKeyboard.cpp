@@ -14,14 +14,14 @@ namespace
 int main()
 {
 	NXSysKeyManager::CKeyManager keys;
-	NXSysKeyManager::SKeyMessage message{};
+	NXSysKeyManager::SKeyMessage message{ };
 	NC2InGameGuiKeyAssignmentManager::CKeyAssignmentManager assignments;
 	NRemaster::Platform::CSDLKeyboard keyboard;
 	Check(!assignments.CheckDirectKeyVirtualOnly(51));
 
 	auto sendKey = [&](SDL_Keycode key, SDL_Keymod mod, bool down)
 	{
-		SDL_Event event{};
+		SDL_Event event{ };
 		event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
 		event.key.key = key;
 		event.key.mod = mod;
@@ -43,7 +43,7 @@ int main()
 
 	sendKey(SDLK_B, SDL_KMOD_LSHIFT, true);
 	Check(keys.GetKey(message) && message.keyCode == 'B' && message.modifierFlags == 1);
-	SDL_Event event{};
+	SDL_Event event{ };
 	event.type = SDL_EVENT_TEXT_INPUT;
 	event.text.text = "B\xc4\x8d\xf0\x9f\x8c\x8d";
 	keyboard.HandleEvent(event, keys);

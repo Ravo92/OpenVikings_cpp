@@ -12,6 +12,7 @@ union SDL_Event;
 
 namespace NXBasics
 {
+	struct SPoint;
 	struct SRectangle;
 }
 
@@ -112,6 +113,7 @@ namespace NXSysMouseManager
 		}
 
 		bool IsAnyButtonDown() const;
+		bool GetHoverPosition(NXBasics::SPoint& point) const;
 
 		bool IsPositionOverridden() const
 		{
@@ -167,7 +169,8 @@ namespace NXSysMouseManager
 		bool mRightButton{ };                                // +0x0A
 		std::byte mUnknown0B{ };                             // +0x0B
 		bool mMouseAreaEnabled{ };                           // +0x0C
-		std::byte mPadding0D[3]{ };                          // +0x0D
+		bool mPointerInWindow{ };                            // +0x0D
+		std::byte mPadding0E[2]{ };                          // +0x0E
 		std::int32_t mMouseAreaX{ };                         // +0x10
 		std::int32_t mMouseAreaY{ };                         // +0x14
 		std::int32_t mMouseAreaWidth{ };                     // +0x18

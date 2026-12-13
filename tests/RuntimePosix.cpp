@@ -20,12 +20,30 @@ int main()
 {
 	using namespace NXBasics;
 	// Native registrations must interleave correctly with standard exit handlers.
-	Check(Runtime_AtExit([] { Check(exitSequence == 2); return 0; }) == 0);
-	Check(std::atexit([] { Check(exitSequence == 1); ++exitSequence; }) == 0);
-	Check(Runtime_AtExit([] { Check(exitSequence == 0); ++exitSequence; return 0; }) == 0);
+	Check(Runtime_AtExit([]
+	                     {
+		                     Check(exitSequence == 2);
+
+		                     return 0;
+	                     }) == 0);
+	Check(std::atexit([]
+	                  {
+		                  Check(exitSequence == 1);
+		                  ++exitSequence;
+	                  }) == 0);
+	Check(Runtime_AtExit([]
+	                     {
+		                     Check(exitSequence == 0);
+		                     ++exitSequence;
+
+		                     return 0;
+	                     }) == 0);
 
 	const auto previousMode = Runtime_SetNewHandlerMode(0);
-	const auto previousHandler = Runtime_SetNewHandler([](std::size_t) -> int { std::abort(); });
+	const auto previousHandler = Runtime_SetNewHandler([](std::size_t) -> int
+	                                                   {
+		                                                   std::abort();
+	                                                   });
 	void* zeroSize = Runtime_Allocate(0);
 	Check(zeroSize != nullptr);
 	Runtime_Free(zeroSize);
@@ -59,7 +77,7 @@ int main()
 	Check(Runtime_ReadStreamCharacter(stream) == EOF && (stream->flags & 0x10));
 	Check(Runtime_CloseStream(stream) == 0);
 
-	RuntimeFindData entry{};
+	RuntimeFindData entry{ };
 	const auto search = Runtime_FindFirst(alias.c_str(), &entry);
 	Check(search != -1 && entry.size == 3 && std::strcmp(entry.name, "Level.DAT") == 0);
 	Check(Runtime_FindNext(search, &entry) == -1);
@@ -84,5 +102,6 @@ int main()
 	Check(std::strcmp(text, "xyz-") == 0);
 	Check(Runtime_PrintStringN(text, 3, "%s", "abcd") == -1);
 	Check(std::strcmp(text, "abc-") == 0);
+
 	return 0;
 }

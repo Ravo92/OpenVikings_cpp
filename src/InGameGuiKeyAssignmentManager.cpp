@@ -168,6 +168,7 @@ namespace NC2InGameGuiKeyAssignmentManager
 	bool CKeyAssignmentManager::CheckDirectKeyVirtualOnly(std::int32_t assignment) const
 	{
 		const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
+
 		if (!application || assignment < 0 || assignment >= 71)
 			return false;
 

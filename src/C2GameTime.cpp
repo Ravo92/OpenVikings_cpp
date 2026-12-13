@@ -63,6 +63,7 @@ namespace NC2Logic
 	// Original function: FUN_0040B183; query only nonzero, non-local player IDs.
 	std::uint32_t GameTime_Network_GetHighestPlayerLatency()
 	{
+
 		return NNetwork::HasTransport ? NNetwork::Gameplay::HighestPlayerLatency() : 0;
 	}
 
@@ -130,9 +131,14 @@ namespace NC2Logic
 		if (gGameStaticVars.networkGame != 0)
 		{
 			if constexpr (!NNetwork::HasTransport)
+			{
+
 				return;
+			}
 			else
+			{
 				NNetwork::Gameplay::SubmitChecksumIfDue();
+			}
 		}
 
 		++gGameTime.tick;

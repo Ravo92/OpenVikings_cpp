@@ -355,11 +355,18 @@ namespace NMasterPropertyManager
 
 		writeInteger("music_mode %d\r\n", Property_GetIntegerValue("music_mode"));
 
-		if (NDSManager::CManager::sTheObjectPtr != nullptr)
+		if (const auto* sound = NDSManager::CManager::sTheObjectPtr)
 		{
-			saveInteger("fx_volume", "fx_volume %d\r\n", readInteger(NDSManager::CManager::sTheObjectPtr, NC2Layout::DirectSoundManagerOffset::MainVolume));
-			saveInteger("fx_quality", "fx_quality %d\r\n", readInteger(NDSManager::CManager::sTheObjectPtr, NC2Layout::DirectSoundManagerOffset::Quality));
+			saveInteger("fx_volume", "fx_volume %d\r\n", readInteger(sound, NC2Layout::DirectSoundManagerOffset::MainVolume));
+
+			if (NDSManager::HasSoundQualitySelection)
+				saveInteger("fx_quality", "fx_quality %d\r\n", readInteger(sound, NC2Layout::DirectSoundManagerOffset::Quality));
 		}
+
+		// Preserve a Windows audio preference when sharing the installation with Linux.
+
+		if (!NDSManager::HasSoundQualitySelection && Property_DoesExists("fx_quality"))
+			writeInteger("fx_quality %d\r\n", Property_GetIntegerValue("fx_quality"));
 
 		writeInteger("fx_jingles_off %d\r\n", Property_GetIntegerValue("fx_jingles_off"));
 

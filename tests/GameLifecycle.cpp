@@ -14,6 +14,7 @@ namespace
 {
 	bool Released()
 	{
+
 		return !NMasterControlProgram::CMasterControlProgram::sTheObjectPtr &&
 		       !NXSys2DApp::CApplication::sTheObjectPtr &&
 		       !NXSysKeyManager::CKeyManager::sTheObjectPtr &&
@@ -34,21 +35,28 @@ int main()
 	control.commandLine = options;
 
 	// An empty installation reaches the title screen without any assets to load.
+
 	for (int attempt = 0; attempt < 2; ++attempt)
 	{
 		{
 			NMasterControlProgram::CMasterControlProgram game(control);
+
 			if (!game.IsReady())
 				return 1;
+
 			game.ProgressBar_Init(false);
 			game.ProgressBar_Update();
+
 			if (game.System_ProgramState_StartUpSystem())
 				return 1;
 		}
+
 		if (!Released())
 			return 2;
 	}
+
 	if (NRemaster::RunGame(control) || !Released())
 		return 3;
+
 	return 0;
 }

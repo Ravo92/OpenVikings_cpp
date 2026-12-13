@@ -42,8 +42,8 @@ int main()
 	Check(GameTime_Network_GetHighestStoredLatency() == 400);
 	Check(GameTime_Network_GetTicksPerCycle() == 4);
 
-	SUserNetworkCommandManagerStorage manager{};
-	SUserNetworkCommandStorage command{};
+	SUserNetworkCommandManagerStorage manager{ };
+	SUserNetworkCommandStorage command{ };
 	command.opcode = SwitchIds::UserCommand::SetGameSpeed;
 	command.payload[0] = 24;
 	UserNetworkCommandManager_AddCommand(&manager, nullptr, &command, false, true);

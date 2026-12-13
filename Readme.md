@@ -48,7 +48,11 @@ cd /path/to/Cultures2
 
 Use the directory containing `DataX/Libs/data0001.lib` as the working directory. Language 4 selects Czech and 1 selects English. Keep the corresponding videos under `DataX/FMV/<language>`. Add `intro_skip` to skip the intro.
 
+Drag with the middle mouse button to pan. Enable edge scrolling in the in-game GUI options or pass `gui_scroll_on_border:1` at launch.
+
 For music, install the original `DataX/DM` folder including SGT scores, DLS banks and related files. CMake downloads a pinned dmusic revision and applies the same score fixes used on Windows. Set `-DOV_ENABLE_DMUSIC=OFF` for a build without that dependency. Linux currently omits Windows Waves reverb, CD audio and online multiplayer.
+
+SDL chooses the sound output format on Linux. Sound options still let you adjust effects volume and turn jingles on or off. If the graphics driver cannot enable VSync, the game caps presentation at 60 FPS.
 
 To exercise the game with your own files, add these configure options, adjusting paths and language as needed.
 

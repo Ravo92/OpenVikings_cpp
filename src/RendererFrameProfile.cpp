@@ -21,6 +21,7 @@ namespace NRemaster::Rendering
 
 		std::uint64_t ReadClock() noexcept
 		{
+
 			return std::chrono::steady_clock::now().time_since_epoch().count();
 		}
 
@@ -73,7 +74,8 @@ namespace NRemaster::Rendering
 	{
 		using Tick = std::chrono::steady_clock::period;
 		gFrameProfile.millisecondsPerTick = enabled && Logging::Enabled(Logging::ECategory::Renderer)
-			? 1000.0 * Tick::num / Tick::den : 0.0;
+		                                        ? 1000.0 * Tick::num / Tick::den
+		                                        : 0.0;
 		ResetFrameProfile();
 	}
 

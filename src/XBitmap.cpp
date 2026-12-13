@@ -33,19 +33,25 @@ namespace NXBasics
 			return;
 
 		const auto* table = Palette_GetTrueColorTablePtr(palette);
+
 		if (!table)
 			return;
 
 		if constexpr (NRemaster::Rendering::HasHardwareSprites)
 		{
 			if (NRemaster::Rendering::SubmitHardwareRemap(this, table))
+			{
+
 				return;
+			}
 		}
 
 		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+
 		for (int y = 0; y < mRectangle.height; ++y)
 		{
 			auto* row = mTrueColorMemory + static_cast<std::size_t>(y) * mRowPixelCount;
+
 			for (int x = 0; x < mRectangle.width; ++x)
 			{
 				const auto pixel = row[x];
@@ -59,13 +65,17 @@ namespace NXBasics
 	{
 		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 		const std::uint32_t* table = nullptr;
-		if (mBytesPerPixel == 1)
-			table = GetTrueColorTablePtr();
-		else if (mBytesPerPixel == 2)
-			table = NXBasics::g16BitPixelConverter->GetTrueColorConvertTablePtr();
 
-		NRemaster::Rendering::BlitBitmap(output, width, height, x, y, mRawMemory,
-			mRectangle.width, mRectangle.height, mRowPixelCount, mBytesPerPixel, table);
+		if (mBytesPerPixel == 1)
+		{
+			table = GetTrueColorTablePtr();
+		}
+		else if (mBytesPerPixel == 2)
+		{
+			table = NXBasics::g16BitPixelConverter->GetTrueColorConvertTablePtr();
+		}
+
+		NRemaster::Rendering::BlitBitmap(output, width, height, x, y, mRawMemory, mRectangle.width, mRectangle.height, mRowPixelCount, mBytesPerPixel, table);
 	}
 
 	template <typename T>

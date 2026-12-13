@@ -444,7 +444,10 @@ namespace NC2InGameGuiOverviewDisplay
 		if constexpr (NRemaster::Rendering::HasHardwareSprites)
 		{
 			if (NRemaster::Rendering::TryDrawHardwareBitmapImage(map, bitmap, x, y, NRemaster::Rendering::EBitmapImageMode::MinimapCopy))
+			{
+
 				return;
+			}
 		}
 
 		NC2InGameGuiBase::BaseBitmapToolElement_Draw(element, bitmap, rectangle);

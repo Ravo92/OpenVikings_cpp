@@ -111,7 +111,7 @@ namespace NXSys2DApp
 			mWindow->HandleWindowEvent(event);
 			const bool button = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP;
 
-			if (mouse && (button || event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_WHEEL))
+			if (mouse && (button || event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_WHEEL || event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE))
 				mouse->HandleMouseEvent(event);
 
 			// Preserve one button transition per game update, matching the Win32 pump.

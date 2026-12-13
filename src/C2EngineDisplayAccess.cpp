@@ -1051,6 +1051,7 @@ namespace NC2E2
 			DE_Misc_GetDisplayedCenterMapPosition(display, &center);
 			auto* output = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
 			bool cacheable = false;
+
 			if constexpr (NRemaster::Rendering::HasHardwareTerrain)
 			{
 				const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
@@ -1642,7 +1643,10 @@ namespace NC2E2
 		if constexpr (NRemaster::Rendering::HasHardwareSprites)
 		{
 			if (NRemaster::Rendering::TryCopyHardwareWrappedBitmap(source, drawing, NXBasics::SRectangle(x, y, NXBasics::Runtime_TimeSigned32(width), NXBasics::Runtime_TimeSigned32(height)), zoomDrawing))
+			{
+
 				return;
+			}
 		}
 
 		const std::int32_t remainingWidth = NXBasics::Runtime_TimeSigned32(width - static_cast<std::uint32_t>(x));
@@ -1769,6 +1773,7 @@ namespace NC2E2
 	// Original function: FUN_004910ba; Mac name: NC2E2::Tool_Sound_IsCDAUsable.
 	bool Tool_Sound_IsCDAUsable()
 	{
+
 		return NGameMusic::Disc() != nullptr;
 	}
 

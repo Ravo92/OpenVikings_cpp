@@ -104,10 +104,15 @@ namespace NC2GuiToolsBase
 		// The first query may replace the callback. Both original GUI paths query it again.
 		mouse->IsPositionOverridden();
 		auto graphic = SwitchIds::SoftwareMouseGraphic::NormalUnsigned;
+
 		if (mouse->IsPositionOverridden())
+		{
 			graphic = SwitchIds::SoftwareMouseGraphic::PositionOverrideUnsigned;
+		}
 		else if (mouse->IsLeftButtonDown())
+		{
 			graphic = SwitchIds::SoftwareMouseGraphic::LeftButtonDownUnsigned;
+		}
 
 		const auto& resources = CGuiBaseDataManager::mStaticVars.resources;
 		NXBasics::BobManager_PrintBob(resources.windowBobManager, graphic, bitmap, x, y, resources.iconsLeftPalette);

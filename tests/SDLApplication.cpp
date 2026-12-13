@@ -26,7 +26,11 @@ int main()
 	using NXSysKeyManager::CKeyManager;
 	using NXSysMouseManager::CMouseManager;
 	Check(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
-	const NXBasics::RuntimeNewHandler hostHandler = [](std::size_t) { return 0; };
+	const NXBasics::RuntimeNewHandler hostHandler = [](std::size_t)
+	{
+
+		return 0;
+	};
 	const auto previousHandler = NXBasics::Runtime_SetNewHandler(hostHandler);
 	const auto previousMode = NXBasics::Runtime_SetNewHandlerMode(0);
 	{
@@ -56,10 +60,12 @@ int main()
 		Check(!app.StartUp() && app.GetWindowHandle() == window);
 		const auto& modes = app.GetDisplayModeData();
 		Check(modes.desktopWidth && modes.desktopHeight && modes.fullscreenDisplayModeCount);
+
 		for (std::uint32_t i = 0; i < modes.fullscreenDisplayModeCount; ++i)
 		{
 			const auto& mode = modes.fullscreenDisplayModes[i];
 			Check(mode.depth == 32 && app.CanDisplayModeBeActivated(true, mode.width, mode.height, mode.depth));
+
 			if (i > 0)
 			{
 				const auto& previous = modes.fullscreenDisplayModes[i - 1];
@@ -68,6 +74,7 @@ int main()
 				Check(area > previousArea || (area == previousArea && mode.width > previous.width));
 			}
 		}
+
 		Check(app.GetWindowHandle() && app.GetDisplay() && CKeyManager::sTheObjectPtr && CMouseManager::sTheObjectPtr);
 		Check(app.GetDisplayWidth() == 800 && app.GetDisplayHeight() == 600);
 		Check(SDL_SetWindowSize(window, 1200, 600));
@@ -82,6 +89,9 @@ int main()
 		const auto center = display->ClientToGame({ 600, 300 });
 		const auto bottom = display->GameToClient({ width, height });
 		Check(center.x == width / 2 && center.y == height / 2 && bottom.x == 1000 && bottom.y == 600);
+		Check(SDL_SetWindowSize(window, 320, 240));
+		const auto corner = display->ClientToGame({ 319, 239 });
+		Check(corner.x == width - 1 && corner.y == height - 1);
 		display->DisableHud();
 
 		Check(app.SetDisplayMode(1024, 768, 32, false));

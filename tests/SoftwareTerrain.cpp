@@ -24,13 +24,20 @@ int main()
 	shader.vertices[1] = { 6, -1, 0, 0, 128 };
 	shader.vertices[2] = { -2, 7, 0, 0, 128 };
 	shader.XShade_Alpha_SSE2();
+
 	if (bitmap.Draw_GetPixel_Long(0, 0) != 0x00403030u || bitmap.Draw_GetPixel_Long(5, 5) != 0x00002040u)
 		return 1;
 
 	shader.XShade_SSE2();
+
 	for (int y = 0; y < 6; ++y)
+	{
 		for (int x = 0; x < 6; ++x)
+		{
 			if (bitmap.Draw_GetPixel_Long(x, y) != (x + y < 5 ? 0x00804020u : 0x00002040u))
 				return 2;
+		}
+	}
+
 	return 0;
 }

@@ -48,7 +48,7 @@ namespace NRemaster::Rendering
 	bool CSDLFrameRenderer::Draw(const SFrame& frame, const SViewport& area)
 	{
 		const SDL_FRect destination{ static_cast<float>(area.x), static_cast<float>(area.y),
-		                             static_cast<float>(area.width), static_cast<float>(area.height) };
+			                         static_cast<float>(area.width), static_cast<float>(area.height) };
 
 		if (!Upload(mWorld, frame.world, false, !frame.video && area.IntegerScale(frame.world.width, frame.world.height)) ||
 		    !SDL_SetRenderDrawColor(mRenderer, 0, 0, 0, 255) || !SDL_RenderClear(mRenderer) ||

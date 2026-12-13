@@ -71,6 +71,8 @@ namespace NXSysMouseManager
 		const auto* display = app ? app->GetDisplay() : nullptr;
 		const auto position = [&](float x, float y)
 		{
+			int width, height;
+			mPointerInWindow = app && SDL_GetWindowSize(app->GetWindowHandle(), &width, &height) && x >= 0 && y >= 0 && x < width && y < height;
 			NXBasics::SPoint point{ static_cast<int>(x), static_cast<int>(y) };
 
 			if (display)
@@ -82,6 +84,9 @@ namespace NXSysMouseManager
 
 		switch (event.type)
 		{
+			case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+				mPointerInWindow = false;
+				break;
 			case SDL_EVENT_MOUSE_MOTION:
 				if (relative)
 				{

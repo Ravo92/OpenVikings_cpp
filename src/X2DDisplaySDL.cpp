@@ -17,6 +17,8 @@ namespace NXSys2DApp
 		// Textures in frames must be destroyed before the renderer.
 		Renderer renderer;
 		NRemaster::Rendering::CSDLFrameRenderer frames;
+		bool vsync = false;
+		Uint64 lastFrameStart = 0;
 
 		explicit SGraphics(Renderer device) : renderer(std::move(device)), frames(*renderer)
 		{
@@ -49,7 +51,7 @@ namespace NXSys2DApp
 			return false;
 		}
 
-		SDL_SetRenderVSync(mGraphics->renderer.get(), 1);
+		mGraphics->vsync = SDL_SetRenderVSync(mGraphics->renderer.get(), 1);
 
 		return true;
 	}
@@ -81,6 +83,17 @@ namespace NXSys2DApp
 		{
 
 			return;
+		}
+
+		if (!mGraphics->vsync)
+		{
+			constexpr Uint64 frameInterval = SDL_NS_PER_SECOND / 60;
+			const auto elapsed = SDL_GetTicksNS() - mGraphics->lastFrameStart;
+
+			if (mGraphics->lastFrameStart && elapsed < frameInterval)
+				SDL_DelayNS(frameInterval - elapsed);
+
+			mGraphics->lastFrameStart = SDL_GetTicksNS();
 		}
 
 		if (!mGraphics->frames.Present(CurrentFrame()))

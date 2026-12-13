@@ -23,16 +23,19 @@ namespace
 				Check(event.button.x == 50 && event.button.y == 50);
 				++events;
 			}
+
 			if (event.type == SDL_EVENT_MOUSE_WHEEL)
 			{
 				Check(event.wheel.mouse_x == 0 && event.wheel.mouse_y == 99 && event.wheel.y == 4);
 				++events;
 			}
+
 			if (event.type == SDL_EVENT_MOUSE_BUTTON_UP)
 			{
 				Check(event.button.x == 50 && event.button.y == 150);
 				++events;
 			}
+
 			return true;
 		}
 
@@ -40,7 +43,8 @@ namespace
 		{
 			frame.world = { pixels, 400, 300, 400 };
 			frame.hud = { pixels, 200, 100, 400 };
-			SDL_Event event{};
+			SDL_Event event{ };
+
 			switch (frames++)
 			{
 				case 0:
@@ -49,7 +53,7 @@ namespace
 					event.button.x = 400;
 					event.button.y = 300;
 					Check(SDL_PushEvent(&event));
-					event = {};
+					event = { };
 					event.type = SDL_EVENT_MOUSE_WHEEL;
 					event.wheel.mouse_y = 599;
 					event.wheel.y = 4;
@@ -64,12 +68,13 @@ namespace
 					Check(SDL_PushEvent(&event));
 					return true;
 				default:
+
 					return false;
 			}
 		}
 
 		int frames = 0, events = 0;
-		std::uint32_t pixels[400 * 300]{};
+		std::uint32_t pixels[400 * 300]{ };
 	};
 }
 

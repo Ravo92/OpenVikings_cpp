@@ -153,6 +153,11 @@ namespace NDSManager
 	// Original function: FUN_004048d7
 	bool CManager::Quality_Set(std::int32_t quality)
 	{
+		if constexpr (!HasSoundQualitySelection)
+		{
+			return mInitialized != 0 || l_Device_Init();
+		}
+
 		if (mInitialized != 0)
 		{
 			FireAndForget_StopAll();

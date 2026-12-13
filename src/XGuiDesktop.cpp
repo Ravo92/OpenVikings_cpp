@@ -655,8 +655,10 @@ namespace NXBaseGui
 			constexpr std::uint32_t emptyHud = 0xFF000000;
 
 			bool cleared = false;
+
 			if constexpr (NRemaster::Rendering::HasHardwareSprites)
 				cleared = NRemaster::Rendering::TryClearHardwareHud(mDisplayBitmap, emptyHud);
+
 			if (!cleared)
 				mDisplayBitmap->Fill(emptyHud);
 		}

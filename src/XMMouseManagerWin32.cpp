@@ -179,6 +179,7 @@ namespace NXSysMouseManager
 	// Original function: FUN_004793c2
 	void CMouseManager::l_UpdateMouseState()
 	{
+		mPointerInWindow = false;
 		POINT cursorPosition{ };
 
 		if (!GetCursorPos(&cursorPosition))
@@ -220,6 +221,8 @@ namespace NXSysMouseManager
 
 			if (::ScreenToClient(application->GetWindowHandle(), &client))
 			{
+				RECT bounds{ };
+				mPointerInWindow = GetClientRect(application->GetWindowHandle(), &bounds) && PtInRect(&bounds, client);
 				const auto point = display->ClientToGame({ static_cast<int>(client.x), static_cast<int>(client.y) });
 				l_SetState_Position(point.x, point.y);
 			}

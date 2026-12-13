@@ -15,13 +15,16 @@ namespace
 	{
 		using namespace NXSysMouseManager;
 		CMouseManager mouse;
-		SMouseMessage message{};
-		auto read = [&] {
+		SMouseMessage message{ };
+		auto read = [&]
+		{
 			mouse.GetNewMouseMessage(message);
+
 			return message.flags;
 		};
-		auto button = [&](Uint32 type, Uint8 id, Uint64 ms) {
-			SDL_Event event{};
+		auto button = [&](Uint32 type, Uint8 id, Uint64 ms)
+		{
+			SDL_Event event{ };
 			event.type = type;
 			event.button.button = id;
 			event.button.timestamp = SDL_MS_TO_NS(ms);
@@ -53,7 +56,7 @@ namespace
 		Check(read() == 0);
 		mouse.Callback_WindowActivationChanged(true);
 
-		SDL_Event event{};
+		SDL_Event event{ };
 		event.type = SDL_EVENT_MOUSE_WHEEL;
 		event.wheel.y = .25f;
 		event.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
@@ -61,9 +64,13 @@ namespace
 		mouse.HandleMouseEvent(event);
 		Check(read() == 0x002 && message.wheelDelta == -60);
 
-		mouse.SetPositionOverrideCallback([] { return true; });
+		mouse.SetPositionOverrideCallback([]
+		                                  {
+
+			                                  return true;
+		                                  });
 		Check(mouse.IsPositionOverridden());
-		event = {};
+		event = { };
 		event.type = SDL_EVENT_MOUSE_MOTION;
 		event.motion.xrel = 2.5f;
 		event.motion.yrel = -3.5f;

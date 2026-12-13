@@ -401,7 +401,7 @@ namespace NC2InGameGuiMiscWindows
 	static void DrawConnectionGraphs(NXBasics::CBitmap* bitmap)
 	{
 		auto* font = CGuiBaseDataManager::mStaticVars.resources.font08;
-		NNetwork::RemotePlayers remote{};
+		NNetwork::RemotePlayers remote{ };
 		const auto count = NNetwork::Network_GetRemotePlayers(remote);
 
 		const auto pages = (std::max)(1u, (count + 3u) / 4u);

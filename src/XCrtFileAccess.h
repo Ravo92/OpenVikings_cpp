@@ -21,6 +21,7 @@ namespace NXBasics
 		std::uint32_t size;
 		char name[260];
 	};
+
 	static_assert(sizeof(RuntimeFindData) == 280 && offsetof(RuntimeFindData, name) == 20);
 
 	using RuntimeVoidCallback = void(__cdecl*)();

@@ -36,6 +36,18 @@ namespace NXSysMouseManager
 		return mLeftButton || mMiddleButton || mRightButton;
 	}
 
+	bool CMouseManager::GetHoverPosition(NXBasics::SPoint& point) const
+	{
+		const auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
+
+		if (!mPointerInWindow || !app || !app->IsMouseCaptureAllowed() || IsPositionOverridden())
+			return false;
+
+		point = { mMouseX, mMouseY };
+
+		return true;
+	}
+
 	// Original function: FUN_004792ec
 	CMouseManager::CMouseManager()
 	{
@@ -89,6 +101,7 @@ namespace NXSysMouseManager
 
 		if (!active)
 		{
+			mPointerInWindow = false;
 			mAccumulatedDeltaX = mAccumulatedDeltaY = mAccumulatedWheelDelta = 0;
 			mPreviousLeftButtonClickTime = 0;
 			mLeftButtonPressed = mMiddleButtonPressed = mRightButtonPressed = mLeftButtonDoubleClicked = false;

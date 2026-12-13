@@ -53,7 +53,7 @@ namespace NNetwork::Synchronization
 		}
 
 		std::uint32_t first = 0, second = 0, highestLatency = 0;
-		RemotePlayers players{};
+		RemotePlayers players{ };
 		const auto count = Network_GetRemotePlayers(players);
 		bool missing = false;
 

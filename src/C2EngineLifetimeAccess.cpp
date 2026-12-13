@@ -1723,14 +1723,17 @@ namespace NC2E2
 	{
 		auto* score = NGameMusic::Score();
 		const auto mode = NGameMusic::SelectedMode();
+
 		if (mode == NGameMusic::Mode::Disc)
 			return;
 
 		NGameMusic::StopCdIfPlaying();
+
 		if (mode == NGameMusic::Mode::Off || !score)
 		{
 			if (score && score->PendingOrPlaying())
 				NGameMusic::StopScore();
+
 			return;
 		}
 
@@ -1779,12 +1782,17 @@ namespace NC2E2
 	// Original function: FUN_00485ed7.
 	void WorldMusic_UpdateCdTrack()
 	{
-		if (auto* score = NGameMusic::Score(); score && score->PendingOrPlaying())
+		if (auto* score = NGameMusic::Score();
+		    score && score->PendingOrPlaying())
 			NGameMusic::StopScore();
 
 		auto* cd = NGameMusic::Disc();
+
 		if (!cd || NGameMusic::SelectedMode() != NGameMusic::Mode::Disc)
+		{
+
 			return;
+		}
 
 		const auto current = cd->CurrentTrack();
 		// Complete contiguous DWORD region 00505FF4..0050608F. Only the base-indexed
@@ -1798,7 +1806,9 @@ namespace NC2E2
 				cd->Start(track);
 		}
 		else
+		{
 			NGameMusic::StopCdIfPlaying();
+		}
 	}
 
 	// Original function: FUN_00485f57.

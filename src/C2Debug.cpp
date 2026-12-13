@@ -25,10 +25,12 @@ namespace NC2Logic
 	void C2Debug_WarningBox(const char* message)
 	{
 		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
+
 		if (app)
 		{
 			if (app->IsFullscreen())
 				app->ToggleFullscreen();
+
 			app->ReleaseCursorForDialog();
 		}
 

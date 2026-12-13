@@ -87,6 +87,7 @@ namespace NC2E2
 		const std::uint8_t* TextureData(I id)
 		{
 			// Static terrain textures are immutable and never queued as draw targets.
+
 			return Read<const std::uint8_t*>(gStaticDataTextures.bitmaps[id], NXBasics::BitmapOffset::RawMemory);
 		}
 

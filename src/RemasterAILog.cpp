@@ -68,10 +68,16 @@ namespace NC2Logic::RemasterAILog
 				progress.clear();
 				lastSnapshot.fill(0);
 				seenPlayer.fill(false);
+
 				for (auto& entries : houses)
+				{
 					entries.clear();
+				}
+
 				for (auto& entries : humans)
+				{
 					entries.clear();
+				}
 			}
 		};
 
@@ -368,7 +374,10 @@ namespace NC2Logic::RemasterAILog
 	void Initialize() noexcept
 	{
 		if (!NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::AI))
+		{
+
 			return;
+		}
 
 		try
 		{
@@ -384,8 +393,12 @@ namespace NC2Logic::RemasterAILog
 	void Shutdown() noexcept
 	{
 		auto& log = Log();
+
 		if (log.level.exchange(0) == 0)
+		{
+
 			return;
+		}
 
 		try
 		{
@@ -396,6 +409,7 @@ namespace NC2Logic::RemasterAILog
 		{
 			NRemaster::Logging::ReportError("OpenVikings: could not finalize AI diagnostic summaries.\n");
 		}
+
 		log.ClearWorld();
 		log.world = 0;
 	}
@@ -413,7 +427,10 @@ namespace NC2Logic::RemasterAILog
 	void ResetWorld(const char* reason) noexcept
 	{
 		if (Log().level.load() == 0)
+		{
+
 			return;
+		}
 
 		try
 		{

@@ -43,7 +43,7 @@ namespace NXSys2DApp
 		if (mVideoActive)
 		{
 			frame.world = { static_cast<const std::uint32_t*>(mVideoFrame->GetUnclippedPixelPtr(0, 0)),
-			                mVideoFrame->GetRectangle().width, mVideoFrame->GetRectangle().height, mVideoFrame->mRowPixelCount };
+				            mVideoFrame->GetRectangle().width, mVideoFrame->GetRectangle().height, mVideoFrame->mRowPixelCount };
 		}
 		else if (mPresentHud && mHudBitmap)
 		{
@@ -172,11 +172,16 @@ namespace NXSys2DApp
 		{
 			const int position = (std::clamp)(coordinate, origin, origin + extent) - origin;
 
+			// A downscaled viewport can skip the last few HUD pixels.
+
+			if (position > 0 && position >= extent - 1)
+				return logicalSize - 1;
+
 			return (std::min)(ScaleCoordinate(position, logicalSize, extent), logicalSize - 1);
 		};
 
 		return { mapAxis(point.x, area.x, area.width, mHudWidth > 0 ? mHudWidth : mWidth),
-		         mapAxis(point.y, area.y, area.height, mHudHeight > 0 ? mHudHeight : mHeight) };
+			     mapAxis(point.y, area.y, area.height, mHudHeight > 0 ? mHudHeight : mHeight) };
 	}
 
 	NXBasics::SPoint CDisplay::GameToClient(NXBasics::SPoint point) const
@@ -189,7 +194,7 @@ namespace NXSys2DApp
 		// Rectangle edges can reach the exclusive right and bottom bounds.
 
 		return { area.x + ScaleCoordinate(point.x, area.width, mHudWidth > 0 ? mHudWidth : mWidth),
-		         area.y + ScaleCoordinate(point.y, area.height, mHudHeight > 0 ? mHudHeight : mHeight) };
+			     area.y + ScaleCoordinate(point.y, area.height, mHudHeight > 0 ? mHudHeight : mHeight) };
 	}
 
 	void CDisplay::HudToWorld(std::int32_t* point) const

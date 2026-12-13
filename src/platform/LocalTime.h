@@ -27,8 +27,8 @@ namespace NRemaster::Platform
 			return { };
 
 		return { static_cast<unsigned>(local.tm_year + 1900), static_cast<unsigned>(local.tm_mon + 1),
-		         static_cast<unsigned>(local.tm_mday), static_cast<unsigned>(local.tm_hour),
-		         static_cast<unsigned>(local.tm_min), static_cast<unsigned>(local.tm_sec),
-		         static_cast<unsigned>(duration_cast<milliseconds>(now - whole).count()) };
+			     static_cast<unsigned>(local.tm_mday), static_cast<unsigned>(local.tm_hour),
+			     static_cast<unsigned>(local.tm_min), static_cast<unsigned>(local.tm_sec),
+			     static_cast<unsigned>(duration_cast<milliseconds>(now - whole).count()) };
 	}
 }

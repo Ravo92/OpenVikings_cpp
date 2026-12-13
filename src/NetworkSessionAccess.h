@@ -10,6 +10,7 @@ namespace NNetwork
 		const wchar_t* playerName;
 		bool isHost;
 	};
+
 	using RemotePlayers = std::array<SRemotePlayer, MaximumNetworkPlayers>;
 	// Names are borrowed until the next session update.
 	std::uint32_t Network_GetRemotePlayers(RemotePlayers& players);
@@ -21,10 +22,25 @@ namespace NNetwork
 	bool Network_IsInSession();
 #else
 	inline constexpr bool HasTransport = false;
+
 	// Offline games have no host role, remote identities or active transport.
-	inline constexpr bool Network_GetPlayerName(NetworkPlayerId, char*) { return false; }
-	inline constexpr bool Network_IsHost() { return false; }
-	inline constexpr bool Network_IsInSession() { return false; }
+	inline constexpr bool Network_GetPlayerName(NetworkPlayerId, char*)
+	{
+
+		return false;
+	}
+
+	inline constexpr bool Network_IsHost()
+	{
+
+		return false;
+	}
+
+	inline constexpr bool Network_IsInSession()
+	{
+
+		return false;
+	}
 #endif
 	void ConvertNetworkWideToUtf8(char* destination, const wchar_t* source, std::int32_t capacity);
 	void Network_LogMenuError(const char* text);

@@ -692,7 +692,10 @@ namespace NXBasics
 	void BobManager_PrintBob_Shadow32(const void* bobManager, std::uint32_t bobId, CBitmap* bitmap, std::int32_t x, std::int32_t y, std::uint32_t /*mode*/)
 	{
 		if (NRemaster::Rendering::TrySubmitSprite(__FUNCTION__, bobManager, bobId, bitmap, x, y, nullptr, NRemaster::Rendering::ESpriteMode::Shadow))
+		{
+
 			return;
+		}
 
 		const bool hud = NXSys2DApp::IsRemasterHudBitmap(bitmap);
 		const auto transform = [hud](std::uint32_t pixel) -> std::uint32_t
