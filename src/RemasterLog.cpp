@@ -1,19 +1,19 @@
 #include "RemasterLog.h"
+#include "XCrtFileAccess.h"
+#include "platform/LocalTime.h"
+#include "platform/NativeFiles.h"
 
 #include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
-#include <cstring>
-#include <cwchar>
 #include <deque>
 #include <filesystem>
-#include <io.h>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <Windows.h>
+#include <utility>
 
 namespace NRemaster::Logging
 {
@@ -23,17 +23,20 @@ namespace NRemaster::Logging
 
 		struct SCategoryFile
 		{
-			const wchar_t* directory;
-			const wchar_t* extension;
+			const char* directory;
+			const char* extension;
 		};
 
-		constexpr std::array<SCategoryFile, CategoryCount> CategoryFiles{ SCategoryFile{ L"Network", L".log" }, SCategoryFile{ L"AI", L".jsonl" }, SCategoryFile{ L"Renderer", L".log" } };
+		constexpr std::array<SCategoryFile, CategoryCount> CategoryFiles{ SCategoryFile{ "Network", ".log" }, SCategoryFile{ "AI", ".jsonl" }, SCategoryFile{ "Renderer", ".log" } };
+
+		using NRemaster::Platform::LocalTimestamp;
+		using NRemaster::Platform::STimestamp;
 
 		struct SRecord
 		{
 			ECategory category;
 			std::uint64_t sequence;
-			SYSTEMTIME time;
+			STimestamp time;
 			std::string message;
 		};
 
@@ -42,10 +45,10 @@ namespace NRemaster::Logging
 			std::atomic<std::uint32_t> categories{ 0 };
 			std::mutex mutex;
 			std::condition_variable ready;
-			// Opt-in diagnostics retain every accepted entry; there is no overflow/drop policy.
+			// The writer drains accepted records in sequence order at shutdown.
 			std::deque<SRecord> queue;
 			std::filesystem::path directory;
-			SYSTEMTIME started{ };
+			STimestamp started{ };
 			std::thread writer;
 			std::uint64_t sequence = 0;
 			bool accepting = false;
@@ -114,15 +117,15 @@ namespace NRemaster::Logging
 					++cursor;
 				}
 
-				if (_stricmp(argument.c_str(), "-log:network") == 0)
+				if (NXBasics::Runtime_CompareStringsIgnoreCase(argument.c_str(), "-log:network") == 0)
 				{
 					result |= Bit(ECategory::Network);
 				}
-				else if (_stricmp(argument.c_str(), "-log:ai") == 0)
+				else if (NXBasics::Runtime_CompareStringsIgnoreCase(argument.c_str(), "-log:ai") == 0)
 				{
 					result |= Bit(ECategory::AI);
 				}
-				else if (_stricmp(argument.c_str(), "-log:renderer") == 0)
+				else if (NXBasics::Runtime_CompareStringsIgnoreCase(argument.c_str(), "-log:renderer") == 0)
 				{
 					result |= Bit(ECategory::Renderer);
 				}
@@ -152,9 +155,9 @@ namespace NRemaster::Logging
 			const auto directory = log.directory / file.directory;
 			std::filesystem::create_directories(directory);
 			const auto& time = log.started;
-			std::array<wchar_t, 64> name{ };
+			std::array<char, 64> name{ };
 
-			if (std::swprintf(name.data(), name.size(), L"%04u%02u%02u_%02u%02u%02u%ls", static_cast<unsigned>(time.wYear), static_cast<unsigned>(time.wMonth), static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour), static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond), file.extension) < 0)
+			if (std::snprintf(name.data(), name.size(), "%04u%02u%02u_%02u%02u%02u%s", time.year, time.month, time.day, time.hour, time.minute, time.second, file.extension) < 0)
 				throw 0;
 
 			return directory / name.data();
@@ -190,7 +193,7 @@ namespace NRemaster::Logging
 
 						if (files[index] == nullptr)
 						{
-							files[index] = _wfopen(CreateLogPath(log, index).c_str(), L"ab");
+							files[index] = NXBasics::OpenAppendFile(CreateLogPath(log, index));
 
 							if (files[index] == nullptr)
 								throw 0;
@@ -205,7 +208,7 @@ namespace NRemaster::Logging
 						}
 						else
 						{
-							std::snprintf(prefix, sizeof(prefix), "[%04u-%02u-%02u %02u:%02u:%02u.%03u] [%llu] ", record.time.wYear, record.time.wMonth, record.time.wDay, record.time.wHour, record.time.wMinute, record.time.wSecond, record.time.wMilliseconds, static_cast<unsigned long long>(record.sequence));
+							std::snprintf(prefix, sizeof(prefix), "[%04u-%02u-%02u %02u:%02u:%02u.%03u] [%llu] ", record.time.year, record.time.month, record.time.day, record.time.hour, record.time.minute, record.time.second, record.time.milliseconds, static_cast<unsigned long long>(record.sequence));
 							WriteAll(files[index], std::string(prefix) + record.message + (record.message.empty() || record.message.back() != '\n' ? "\n" : ""));
 						}
 					}
@@ -223,8 +226,10 @@ namespace NRemaster::Logging
 					std::lock_guard<std::mutex> lock(log.mutex);
 					log.accepting = false;
 					log.categories.store(0);
+					// A later session must never write records from a failed session.
+					log.queue.clear();
 				}
-				OutputDebugStringA("OpenVikings: logging failed; queued records could not all be saved (file system or memory error).\n");
+				ReportError("OpenVikings: logging failed; queued records could not all be saved (file system or memory error).\n");
 			}
 
 			for (auto* file : files)
@@ -232,11 +237,11 @@ namespace NRemaster::Logging
 				if (file == nullptr)
 					continue;
 
-				if (std::fflush(file) != 0 || _commit(_fileno(file)) != 0)
-					OutputDebugStringA("OpenVikings: final log flush failed.\n");
+				if (std::fflush(file) != 0 || !NXBasics::SyncFile(file))
+					ReportError("OpenVikings: final log flush failed.\n");
 
 				if (std::fclose(file) != 0)
-					OutputDebugStringA("OpenVikings: closing log file failed.\n");
+					ReportError("OpenVikings: closing log file failed.\n");
 			}
 		}
 	}
@@ -258,15 +263,15 @@ namespace NRemaster::Logging
 				return;
 			}
 
-			log.directory = std::filesystem::current_path() / L"logs";
-			GetLocalTime(&log.started);
+			log.directory = std::filesystem::current_path() / "logs";
+			log.started = LocalTimestamp();
 			log.accepting = true;
 			log.sequence = 0;
-			log.categories.store(categories);
 
 			try
 			{
 				log.writer = std::thread(Run);
+				log.categories.store(categories);
 			}
 			catch (...)
 			{
@@ -280,12 +285,12 @@ namespace NRemaster::Logging
 				const auto category = static_cast<ECategory>(i);
 
 				if (category != ECategory::AI)
-					Event(category, "log_start", "process=%lu build=%s %s", GetCurrentProcessId(), __DATE__, __TIME__);
+					Event(category, "log_start", "process=%lu build=%s %s", ProcessId(), __DATE__, __TIME__);
 			}
 		}
 		catch (...)
 		{
-			OutputDebugStringA("OpenVikings: logging initialization failed.\n");
+			ReportError("OpenVikings: logging initialization failed.\n");
 		}
 	}
 
@@ -309,8 +314,7 @@ namespace NRemaster::Logging
 				if (!log.accepting || (log.categories.load() & Bit(category)) == 0)
 					return false;
 
-				SYSTEMTIME time;
-				GetLocalTime(&time);
+				const auto time = LocalTimestamp();
 				log.queue.push_back(SRecord{ category, ++log.sequence, time, std::move(message) });
 			}
 			log.ready.notify_one();
@@ -318,7 +322,7 @@ namespace NRemaster::Logging
 		}
 		catch (...)
 		{
-			OutputDebugStringA("OpenVikings: could not queue a log record (memory allocation failed).\n");
+			ReportError("OpenVikings: could not queue a log record (memory allocation failed).\n");
 
 			return false;
 		}
@@ -333,7 +337,7 @@ namespace NRemaster::Logging
 		{
 			va_list args;
 			va_start(args, format);
-			const auto count = _vscprintf(format, args);
+			const auto count = std::vsnprintf(nullptr, 0, format, args);
 			va_end(args);
 
 			if (count < 0)
@@ -351,7 +355,7 @@ namespace NRemaster::Logging
 		}
 		catch (...)
 		{
-			OutputDebugStringA("OpenVikings: could not format a log record.\n");
+			ReportError("OpenVikings: could not format a log record.\n");
 		}
 	}
 

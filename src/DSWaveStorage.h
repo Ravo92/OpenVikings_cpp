@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <mmsystem.h>
 #include <mmreg.h>
+#include <dsound.h>
 #include <cstddef>
 #include <cstdint>
 
@@ -23,7 +24,7 @@ namespace NDSManager
 
 	struct SSoundStorage
 	{
-		void* buffer;
+		IDirectSoundBuffer* buffer;
 		std::uint32_t sampleBytes;
 		SWaveContextStorage* waveContext;
 	};

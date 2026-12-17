@@ -18,8 +18,7 @@
 #include "InGameGuiManager.h"
 #include "InGameGuiNetworkInfoWindow.h"
 #include "InGameGuiSelectionWindowAccess.h"
-#include "NetworkShutdown.h"
-#include "ModernNetwork.h"
+#include "NetworkSessionAccess.h"
 #include "SwitchIdentifiers.h"
 #include "XBitmap.h"
 #include "XCrtFileAccess.h"
@@ -42,7 +41,7 @@ namespace NC2InGameGuiMiscWindows
 	using namespace NC2InGameGuiBase;
 	using namespace NC2GuiToolsBase;
 	using namespace NC2Logic;
-	// The Windows window family has no corresponding class declaration in the Mac header.
+
 	static void* __fastcall NetworkInfoWindow_Delete(void* window, void*, std::uint32_t flags);
 	static bool __fastcall NetworkInfoWindow_Message(void* window, void*, std::uint32_t message, std::uint32_t command, std::uintptr_t param1Payload, std::uintptr_t param2Payload, std::uintptr_t param3Payload);
 	static void __fastcall NetworkInfoWindow_Draw(void* window, void*, NXBasics::CBitmap* bitmap, const NXBasics::SRectangle* rectangle);
@@ -402,16 +401,8 @@ namespace NC2InGameGuiMiscWindows
 	static void DrawConnectionGraphs(NXBasics::CBitmap* bitmap)
 	{
 		auto* font = CGuiBaseDataManager::mStaticVars.resources.font08;
-		auto* peer = GetNetworkInstance()->peer;
-		const auto* players = static_cast<const NNetwork::SPlayerInfo*>(gDynamicNetworkData.playerInfoRecords);
-		std::array<const NNetwork::SPlayerInfo*, NNetwork::MaximumNetworkPlayers> remote{ };
-		std::uint32_t count = 0;
-
-		for (std::uint32_t index = 0; index < gDynamicNetworkData.playerCount && count < remote.size(); ++index)
-		{
-			if (players[index].playerId != 0 && !players[index].isLocal)
-				remote[count++] = &players[index];
-		}
+		NNetwork::RemotePlayers remote{ };
+		const auto count = NNetwork::Network_GetRemotePlayers(remote);
 
 		const auto pages = (std::max)(1u, (count + 3u) / 4u);
 		gConnectionPage = (std::min)(gConnectionPage, pages - 1);
@@ -425,9 +416,9 @@ namespace NC2InGameGuiMiscWindows
 
 		for (std::uint32_t row = 0; row < 4 && gConnectionPage * 4 + row < count; ++row)
 		{
-			const auto& player = *remote[gConnectionPage * 4 + row];
+			const auto& player = remote[gConnectionPage * 4 + row];
 			NNetwork::ModernConnectionQuality quality;
-			const bool available = peer != nullptr && peer->ConnectionQuality(player.playerId, quality);
+			const bool available = NNetwork::Network_GetConnectionQuality(player.playerId, quality);
 			const bool fresh = available && quality.measured && quality.age < 3000u;
 			const bool timeout = quality.count != 0 && quality.samples[quality.count - 1] == UINT32_MAX;
 			const bool weak = quality.latency > 250 || quality.jitter > 80;

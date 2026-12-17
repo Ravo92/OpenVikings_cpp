@@ -1,4 +1,3 @@
-#include "HardwareSpriteRenderer.h"
 #include "XPalette.h"
 #include "C2DefaultInteraction.h"
 #include "C2E2AmbientSoundManagerAccess.h"
@@ -31,7 +30,6 @@
 #include "XMKeyManager.h"
 #include "XMMouseManager.h"
 #include "XNumericConstants.h"
-#include "XPaletteAccess.h"
 #include "XPictureAccess.h"
 
 #include <cstdarg>
@@ -575,10 +573,7 @@ namespace NC2InGameGuiWorldElement
 			if (Read<std::uint8_t>(element, NC2Layout::WorldGuiElementOffset::InputEnabledFlag) == 0)
 				return true;
 
-			const auto* mouse = NXSysMouseManager::CMouseManager::sTheObjectPtr;
-			const auto callback = Read<bool(__cdecl*)()>(mouse, NC2Layout::MouseManagerOffset::PositionOverrideCallback);
-
-			if (callback != nullptr && callback())
+			if (NXSysMouseManager::CMouseManager::sTheObjectPtr->IsPositionOverridden())
 			{
 				const auto speed = NInGameGuiManager::CInGameGuiManager::sTheObjectPtr->Options_ScrollSpeed_GetInPixelPerSecond();
 				NC2E2::DE_SetWantedPositionAddDeltaPixelPoint(display, static_cast<std::int32_t>(speed * param2) / 300, static_cast<std::int32_t>(speed * param3) / 300);
@@ -599,11 +594,11 @@ namespace NC2InGameGuiWorldElement
 				if (Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::ActiveDisplayFlag) != 0)
 				{
 					auto* manager = NInGameGuiManager::CInGameGuiManager::sTheObjectPtr;
+					NXBasics::SPoint point;
 
-					if (Read<std::uint8_t>(manager, NC2Layout::InGameGuiManagerOffset::BorderScroll) != 0)
+					if (Read<std::uint8_t>(manager, NC2Layout::InGameGuiManagerOffset::BorderScroll) != 0 && NXSysMouseManager::CMouseManager::sTheObjectPtr->GetHoverPosition(point))
 					{
-						auto* mouse = NXSysMouseManager::CMouseManager::sTheObjectPtr;
-						const auto x = Read<std::int32_t>(mouse, NC2Layout::MouseManagerPositionOffset::X), y = Read<std::int32_t>(mouse, NC2Layout::MouseManagerPositionOffset::Y);
+						const auto [x, y] = point;
 
 						if (x >= 0 && x <= 1)
 							l_DoTimeSyncedScrolling(element, 3);
@@ -757,9 +752,7 @@ namespace NC2InGameGuiWorldElement
 		WorldDisplayElement_Draw(element, bitmap, rectangle);
 	}
 
-	// Complete 15-slot table recovered from Game.exe at 004F6FAC..004F6FE7.
-	// Destruction, drawing, wheel zoom and the overview camera command use reconstructed
-	// bodies. Other world-input dispatcher branches remain unfinished.
+	// Game.exe stores these 15 slots at 004F6FAC..004F6FE7.
 	static const std::uintptr_t gWorldDisplayElementVirtualTable[] = {
 		reinterpret_cast<std::uintptr_t>(NXBaseGui::NativeGuiVirtualEntry<&WorldDisplayElement_DeletingDestructor>()),
 		reinterpret_cast<std::uintptr_t>(&NXBaseGui::BaseElement_HasSubElements),
@@ -813,7 +806,7 @@ namespace NC2InGameGuiWorldElement
 	void* WorldDisplayElement_Construct(void* element, const NXBasics::SRectangle* rectangle, bool active, bool inputEnabled)
 	{
 		auto* desktopBitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
-		const std::int32_t depth = WorldDisplayElement_ReadField<std::int32_t>(desktopBitmap, NXBasics::BitmapOffset::Depth);
+		const auto depth = desktopBitmap->GetDepth();
 		NC2InGameGuiBase::BaseBitmapToolElement_Construct(element, rectangle, 1, 0x1A7, depth);
 		auto* presentation = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplay();
 
@@ -1011,16 +1004,9 @@ namespace NC2InGameGuiWorldElement
 	// Original function: FUN_004bb669.
 	void WorldDisplayElement_DarkenBitmap_Exit(void* element)
 	{
-		void* palette = WorldDisplayElement_ReadField<void*>(element, NC2Layout::WorldGuiElementOffset::DarkenPalette);
+		auto* palette = WorldDisplayElement_ReadField<NXBasics::CPalette*>(element, NC2Layout::WorldGuiElementOffset::DarkenPalette);
 		WorldDisplayElement_WriteField<std::uint32_t>(element, NC2Layout::WorldGuiElementOffset::DarkenVariant, 0);
-
-		if (palette != nullptr)
-		{
-			using TDeletingDestructor = void*(__thiscall*)(void*, std::uint32_t);
-			auto* methods = *static_cast<TDeletingDestructor**>(palette);
-			methods[3](palette, 1);
-		}
-
+		delete palette;
 		WorldDisplayElement_WriteField<void*>(element, NC2Layout::WorldGuiElementOffset::DarkenPalette, nullptr);
 	}
 
@@ -1030,56 +1016,13 @@ namespace NC2InGameGuiWorldElement
 		// +0x238 is the palette variant selected by DarkenBitmap_Init (004bb57b).
 
 		if (WorldDisplayElement_ReadField<std::uint32_t>(element, NC2Layout::WorldGuiElementOffset::DarkenVariant) == 0)
-			return;
-
-		const std::uint32_t depth = WorldDisplayElement_ReadField<std::uint32_t>(bitmap, NXBasics::BitmapOffset::Depth);
-
-		if (depth != 2u)
 		{
 
 			return;
 		}
 
-		const std::uint32_t width = WorldDisplayElement_ReadField<std::uint32_t>(bitmap, NXBasics::BitmapOffset::Width);
-		const std::uint32_t height = WorldDisplayElement_ReadField<std::uint32_t>(bitmap, NXBasics::BitmapOffset::Height);
-		const std::uint32_t rowPixels = WorldDisplayElement_ReadField<std::uint32_t>(bitmap, NXBasics::BitmapOffset::RowPixelCount);
-
-		if (depth == 2u)
-		{
-			auto* pixels = WorldDisplayElement_ReadField<std::uint32_t*>(bitmap, NXBasics::BitmapOffset::TrueColorMemory);
-			void* palette = WorldDisplayElement_ReadField<void*>(element, NC2Layout::WorldGuiElementOffset::DarkenPalette);
-			const std::uint32_t* table = NXBasics::Palette_GetTrueColorTablePtr(palette);
-
-			if (NRemaster::Rendering::SubmitHardwareRemap(bitmap, table))
-			{
-
-				return;
-			}
-
-			NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
-
-			for (std::uint32_t y = 0; y < height; ++y)
-			{
-				for (std::uint32_t x = 0; x < width; ++x)
-				{
-					const std::uint32_t pixel = *pixels;
-					std::uint32_t brightness = (pixel >> 16) & 255u;
-					const std::uint32_t green = (pixel >> 8) & 255u;
-					const std::uint32_t blue = pixel & 255u;
-
-					if (brightness < green)
-						brightness = green;
-
-					if (brightness < blue)
-						brightness = blue;
-
-					*pixels++ = table[brightness];
-				}
-
-				const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(pixels) + (rowPixels - width) * 4u;
-				pixels = reinterpret_cast<std::uint32_t*>(static_cast<std::uintptr_t>(address));
-			}
-		}
+		auto* palette = WorldDisplayElement_ReadField<NXBasics::CPalette*>(element, NC2Layout::WorldGuiElementOffset::DarkenPalette);
+		bitmap->RemapBrightness(palette);
 	}
 
 	// Original function: FUN_004ba1ba

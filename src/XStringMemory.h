@@ -32,8 +32,6 @@ namespace NXBasics
 		const std::size_t byteCount = std::strlen(source) + 1;
 		auto* copy = static_cast<char*>(Runtime_AllocateWithNewHandler(byteCount, 1));
 
-		// Remaster: the allocation wrapper may return null after its handler declines retry.
-
 		if (copy == nullptr)
 			return nullptr;
 

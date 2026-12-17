@@ -4,7 +4,7 @@
 #include "GuiBitmapToolElementAccess.h"
 #include "GuiClockToolElementAccess.h"
 #include "GuiToolsBase.h"
-#include "HardwareSpriteRenderer.h"
+#include "render/SpriteSubmission.h"
 #include "XBitmap.h"
 #include "XBobRendering.h"
 #include "XCrtFileAccess.h"
@@ -349,7 +349,7 @@ namespace NC2InGameGuiBase
 		const auto x = centered ? Read<std::int32_t>(element, NC2Layout::GuiBaseElementOffset::Width) / 2 : 0;
 		const auto y = centered ? Read<std::int32_t>(element, NC2Layout::GuiBaseElementOffset::Height) / 2 : 0;
 
-		const NRemaster::Rendering::CSpritePass icon(bitmap, false);
+		[[maybe_unused]] const auto icon = NRemaster::Rendering::BeginSpritePass(bitmap, false);
 
 		if (type == 4)
 		{

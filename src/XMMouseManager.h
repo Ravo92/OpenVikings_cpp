@@ -1,9 +1,25 @@
 #pragma once
 
+#ifdef _WIN32
 #include <Windows.h>
+#else
+union SDL_Event;
+#endif
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+
+namespace NXBasics
+{
+	struct SPoint;
+	struct SRectangle;
+}
+
+namespace NXSys2DApp
+{
+	class CDisplay;
+}
 
 namespace NXSysMouseManager
 {
@@ -53,13 +69,22 @@ namespace NXSysMouseManager
 		// Original function: FUN_004793a4
 		void UpdateMouseButtonState(bool leftButton, bool middleButton, bool rightButton);
 
-		// Raw Input adapter; the original object layout and GUI message format remain unchanged.
+#ifdef _WIN32
 		void HandleRawMouseInput(HRAWINPUT input);
+#else
+		void HandleMouseEvent(const SDL_Event& event);
+#endif
 		// Timestamp of the GUI event most recently consumed by the desktop.
 		std::uint32_t GetInputMessageTime() const;
 
+		std::uint32_t GetLastActivityTime() const noexcept
+		{
+
+			return mLastStateChangeTime;
+		}
+
 		// Original function: FUN_0047953d
-		void ResetWindowsMouseState();
+		void ResetMouseState();
 
 		// Original function: FUN_0047969a
 		void Callback_WindowActivationChanged(bool active);
@@ -88,6 +113,13 @@ namespace NXSysMouseManager
 		}
 
 		bool IsAnyButtonDown() const;
+		bool GetHoverPosition(NXBasics::SPoint& point) const;
+
+		bool IsPositionOverridden() const
+		{
+
+			return mPositionCallback && mPositionCallback();
+		}
 
 		void SetPositionOverrideCallback(bool(__cdecl* callback)()) noexcept
 		{
@@ -97,14 +129,25 @@ namespace NXSysMouseManager
 	  private:
 		using TMousePositionOverrideCallback = bool(__cdecl*)();
 
+#ifdef _WIN32
+		void ClearRawMovement();
+
 		// Original function: FUN_004793c2
 		void l_UpdateMouseState();
 
 		// Original function: FUN_004794eb
 		void l_UpdateMouseButtonState();
+#endif
+
+		// Capture and device registration belong to the selected window backend.
+		void InitializeInput();
+		void ShutdownInput();
+		void SetInputActive(bool active);
+		bool MayConstrainCursor() const;
+		NXBasics::SRectangle GetCaptureBounds(const NXSys2DApp::CDisplay& display) const;
 
 		// Original function: FUN_0047956d
-		void l_UpdateWindowsMouseState();
+		void UpdateCursorCapture();
 
 		// Original function: FUN_004796b7
 		void l_SetState_Position(int mouseX, int mouseY);
@@ -113,42 +156,47 @@ namespace NXSysMouseManager
 		void l_SetState_Wheel(int wheelDelta);
 
 		// Original function: FUN_00479711
-		void l_SetState_Total(bool leftButton, bool middleButton, bool rightButton, int mouseX, int mouseY, int deltaX, int deltaY, int wheelDelta);
+		void l_SetState_Total(bool leftButton, bool middleButton, bool rightButton, int mouseX, int mouseY, int deltaX, int deltaY, int wheelDelta, std::optional<std::uint32_t> buttonTime = std::nullopt);
 
-		std::int32_t mMouseX;                             // +0x00
-		std::int32_t mMouseY;                             // +0x04
-		bool mLeftButton;                                 // +0x08
-		bool mMiddleButton;                               // +0x09
-		bool mRightButton;                                // +0x0A
-		std::byte mUnknown0B;                             // +0x0B
-		bool mMouseAreaEnabled;                           // +0x0C
-		std::byte mPadding0D[3];                          // +0x0D
-		std::int32_t mMouseAreaX;                         // +0x10
-		std::int32_t mMouseAreaY;                         // +0x14
-		std::int32_t mMouseAreaWidth;                     // +0x18
-		std::int32_t mMouseAreaHeight;                    // +0x1C
-		bool mStateChanged;                               // +0x20
-		std::byte mPadding21[3];                          // +0x21
-		std::uint32_t mLastStateChangeTime;               // +0x24
-		std::int32_t mAccumulatedDeltaX;                  // +0x28
-		std::int32_t mAccumulatedDeltaY;                  // +0x2C
-		std::int32_t mAccumulatedWheelDelta;              // +0x30
-		bool mPositionChanged;                            // +0x34
-		bool mLeftButtonReleased;                         // +0x35
-		bool mLeftButtonPressed;                          // +0x36
-		bool mMiddleButtonReleased;                       // +0x37
-		bool mMiddleButtonPressed;                        // +0x38
-		bool mRightButtonReleased;                        // +0x39
-		bool mRightButtonPressed;                         // +0x3A
-		bool mLeftButtonDoubleClicked;                    // +0x3B
-		std::uint32_t mPreviousLeftButtonClickTime;       // +0x3C
-		std::int32_t mPreviousLeftButtonClickX;           // +0x40
-		std::int32_t mPreviousLeftButtonClickY;           // +0x44
-		bool mDirectInputCursorLocked;                    // +0x48
-		std::byte mUnknown49[3];                          // +0x49
-		TMousePositionOverrideCallback mPositionCallback; // +0x4C
-		bool mHideSystemMouseCursorWhenFullscreen;        // +0x50
-		std::byte mPadding51[3];                          // +0x51
+		// Event timestamps belong to the singleton, outside its fixed field layout.
+		inline static std::optional<std::uint32_t> sPendingButtonTime;
+		inline static std::uint32_t sInputMessageTime = 0;
+
+		std::int32_t mMouseX{ };                             // +0x00
+		std::int32_t mMouseY{ };                             // +0x04
+		bool mLeftButton{ };                                 // +0x08
+		bool mMiddleButton{ };                               // +0x09
+		bool mRightButton{ };                                // +0x0A
+		std::byte mUnknown0B{ };                             // +0x0B
+		bool mMouseAreaEnabled{ };                           // +0x0C
+		bool mPointerInWindow{ };                            // +0x0D
+		std::byte mPadding0E[2]{ };                          // +0x0E
+		std::int32_t mMouseAreaX{ };                         // +0x10
+		std::int32_t mMouseAreaY{ };                         // +0x14
+		std::int32_t mMouseAreaWidth{ };                     // +0x18
+		std::int32_t mMouseAreaHeight{ };                    // +0x1C
+		bool mStateChanged{ };                               // +0x20
+		std::byte mPadding21[3]{ };                          // +0x21
+		std::uint32_t mLastStateChangeTime{ };               // +0x24
+		std::int32_t mAccumulatedDeltaX{ };                  // +0x28
+		std::int32_t mAccumulatedDeltaY{ };                  // +0x2C
+		std::int32_t mAccumulatedWheelDelta{ };              // +0x30
+		bool mPositionChanged{ };                            // +0x34
+		bool mLeftButtonReleased{ };                         // +0x35
+		bool mLeftButtonPressed{ };                          // +0x36
+		bool mMiddleButtonReleased{ };                       // +0x37
+		bool mMiddleButtonPressed{ };                        // +0x38
+		bool mRightButtonReleased{ };                        // +0x39
+		bool mRightButtonPressed{ };                         // +0x3A
+		bool mLeftButtonDoubleClicked{ };                    // +0x3B
+		std::uint32_t mPreviousLeftButtonClickTime{ };       // +0x3C
+		std::int32_t mPreviousLeftButtonClickX{ };           // +0x40
+		std::int32_t mPreviousLeftButtonClickY{ };           // +0x44
+		bool mCursorLocked{ };                               // +0x48
+		std::byte mUnknown49[3]{ };                          // +0x49
+		TMousePositionOverrideCallback mPositionCallback{ }; // +0x4C
+		bool mHideSystemMouseCursorWhenFullscreen{ };        // +0x50
+		std::byte mPadding51[3]{ };                          // +0x51
 	};
 
 	static_assert(sizeof(CMouseManager) == (sizeof(void*) == 8 ? 96 : 84), "Unexpected native mouse manager layout");

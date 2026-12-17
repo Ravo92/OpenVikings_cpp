@@ -1,3 +1,4 @@
+#include "platform/Clock.h"
 #include "C2EngineDisplayAccess.h"
 #include "XPalette.h"
 #include "C2EngineMapTerrainAccess.h"
@@ -10,7 +11,7 @@
 #include "C2OverviewObjectIterators.h"
 #include "C2StaticTrianglePatternTypeData.h"
 #include "GuiBitmapToolElementAccess.h"
-#include "HardwareSpriteRenderer.h"
+#include "render/SpriteSubmission.h"
 #include "InGameGuiInputAccess.h"
 #include "InGameGuiManager.h"
 #include "InGameGuiOverviewDisplayAccess.h"
@@ -24,7 +25,6 @@
 
 #include <cstring>
 #include <new>
-#include <Windows.h>
 
 namespace NC2InGameGuiOverviewDisplay
 {
@@ -233,7 +233,7 @@ namespace NC2InGameGuiOverviewDisplay
 
 	static NXBasics::SColorRGB OverviewDisplay_GetPulseColor()
 	{
-		const std::uint32_t phase = timeGetTime() & NXBasics::BitMask::Low9Bits;
+		const std::uint32_t phase = NRemaster::Platform::Milliseconds() & NXBasics::BitMask::Low9Bits;
 		const auto intensity = static_cast<std::uint8_t>((phase & NXBasics::BitMask::Bit8) != 0 ? 0x1FEu - phase : phase & NXBasics::IntegerRange::UInt8Maximum);
 		// At phase 511, the original subtraction narrows -1 to 255.
 
@@ -342,7 +342,7 @@ namespace NC2InGameGuiOverviewDisplay
 	void* WorldOverviewElement_Construct(void* element, const NXBasics::SRectangle* rectangle, std::uint32_t viewIndex)
 	{
 		auto* desktopBitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
-		NC2InGameGuiBase::BaseBitmapToolElement_Construct(element, rectangle, 1, 0x1A1, OverviewDisplay_Read<std::int32_t>(desktopBitmap, NXBasics::BitmapOffset::Depth));
+		NC2InGameGuiBase::BaseBitmapToolElement_Construct(element, rectangle, 1, 0x1A1, desktopBitmap->GetDepth());
 		void* state = static_cast<std::byte*>(element) + offsetof(SOverviewElementStorage, state);
 		WorldOverviewElement_ConstructState(state);
 		OverviewDisplay_Write(element, NC2Layout::GuiBaseElementOffset::VirtualTable, gWorldOverviewElementVirtualTable + 0);
@@ -355,7 +355,7 @@ namespace NC2InGameGuiOverviewDisplay
 		if (allocation != nullptr)
 		{
 			desktopBitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
-			background = ::new (allocation) NXBasics::CBitmap(bitmap->GetRectangle(), OverviewDisplay_Read<std::int32_t>(desktopBitmap, NXBasics::BitmapOffset::Depth));
+			background = ::new (allocation) NXBasics::CBitmap(bitmap->GetRectangle(), desktopBitmap->GetDepth());
 		}
 
 		OverviewDisplay_Write<std::uint8_t>(element, offsetof(SOverviewElementStorage, state.flagsAndMarkers) + 41, 0);
@@ -441,10 +441,13 @@ namespace NC2InGameGuiOverviewDisplay
 		const auto* map = OverviewDisplay_Read<NXBasics::CBitmap*>(element, offsetof(SOverviewElementStorage, bitmap));
 		const auto x = OverviewDisplay_Subtract(0, rectangle->x), y = OverviewDisplay_Subtract(0, rectangle->y);
 
-		if (NRemaster::Rendering::TryDrawHardwareBitmapImage(map, bitmap, x, y, NRemaster::Rendering::EBitmapImageMode::MinimapCopy))
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
 		{
+			if (NRemaster::Rendering::TryDrawHardwareBitmapImage(map, bitmap, x, y, NRemaster::Rendering::EBitmapImageMode::MinimapCopy))
+			{
 
-			return;
+				return;
+			}
 		}
 
 		NC2InGameGuiBase::BaseBitmapToolElement_Draw(element, bitmap, rectangle);
@@ -1283,7 +1286,7 @@ namespace NC2InGameGuiOverviewDisplay
 			if (timestamp == 0)
 				continue;
 
-			const std::uint32_t age = timeGetTime() - timestamp;
+			const std::uint32_t age = NRemaster::Platform::Milliseconds() - timestamp;
 
 			if (age > 1000u)
 			{

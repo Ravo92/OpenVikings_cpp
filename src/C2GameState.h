@@ -8,6 +8,7 @@
 namespace NXBasics
 {
 	class CIniFileReader;
+	struct SArchiveState;
 }
 
 namespace NC2Logic
@@ -66,7 +67,7 @@ namespace NC2Logic
 		std::uint32_t uniqueIdCounter;
 		char retainedMapRoot[260];                // +0x0A0; copied when retaining the map INI.
 		NXBasics::CIniFileReader* retainedMapIni; // +0x1A4; original 005109BC, owned until game shutdown.
-		void* mapFileLibrary;                     // +0x1A8; original 005109C0, owned registered map archive.
+		NXBasics::SArchiveState* mapFileLibrary;  // +0x1A8
 		std::uint8_t networkGame;                 // +0x1AC; original 005109C4, startup/savegame network mode.
 		std::uint8_t networkWait;                 // +0x1AD; original 005109C5.
 		std::byte unknown1AE[2];

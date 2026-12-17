@@ -11,14 +11,6 @@ namespace NNetwork
 	struct SPlayerInfo;
 	struct SModernNetworkState;
 
-	// Worker-owned, session-local measurements; never part of game/save layouts.
-	struct ModernConnectionQuality
-	{
-		std::array<std::uint32_t, 60> samples{ }; // Chronological RTTs; UINT32_MAX marks a timed-out probe.
-		std::uint32_t count = 0, latency = 0, jitter = 0, age = UINT32_MAX;
-		bool measured = false, pending = false;
-	};
-
 	struct NetworkAddress
 	{
 		std::wstring host;

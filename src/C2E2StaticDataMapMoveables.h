@@ -2,7 +2,8 @@
 
 #include "XRuntimeOwnedList.h"
 #include "C2RuntimeConstants.h"
-#include "C2RuntimeConstants.h"
+
+#include <type_traits>
 
 namespace NC2E2
 {
@@ -17,8 +18,10 @@ namespace NC2E2
 	template <class Tag>
 	struct SFastMoveableJobAccess
 	{
+		using List = NC2Lifetime::CRuntimeOwnedList<Tag>;
 		std::uint32_t count;
-		NC2Lifetime::CRuntimeOwnedList<Tag> entries;
+		// The animation and walk managers construct and destroy these lists in place.
+		alignas(List) std::byte entries[sizeof(List)];
 	};
 
 	template <class Tag>
@@ -71,6 +74,7 @@ namespace NC2E2
 	static_assert(sizeof(SFastMoveableTribeAccess<SStaticMoveableAnimationListTag>) == (sizeof(void*) == 8 ? 2696 : 0x544));
 	static_assert(sizeof(SFastAnimationDataAccess) == (sizeof(void*) == 8 ? 113232 : 0xDD28));
 	static_assert(sizeof(SFastWalkDataAccess) == (sizeof(void*) == 8 ? 113232 : 0xDD28));
+	static_assert(std::is_standard_layout_v<SStaticMoveableManagerData>);
 	static_assert(sizeof(SStaticMoveableManagerData) == (sizeof(void*) == 8 ? 226480 : 113240));
 	static_assert(offsetof(SStaticMoveableManagerData, animations) == (sizeof(void*) == 8 ? 16 : 8));
 	static_assert(offsetof(SStaticMoveableManagerData, walks) == (sizeof(void*) == 8 ? 113248 : 0xDD30));

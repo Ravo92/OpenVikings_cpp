@@ -22,7 +22,7 @@
 
 #include <array>
 #include <cstring>
-#include <Windows.h>
+#include "platform/Clock.h"
 
 namespace NC2InGameGuiMiscWindows
 {
@@ -132,7 +132,7 @@ namespace NC2InGameGuiMiscWindows
 
 		if (command == 0x7EE)
 		{
-			if (NRemaster::gGameVariant != NRemaster::EGameVariant::Cultures2 && timeGetTime() > Read<std::uint32_t>(window, NC2Layout::GlobalGameSettingsWindowOffset::LastRefreshTime) + 3000u)
+			if (NRemaster::gGameVariant != NRemaster::EGameVariant::Cultures2 && NRemaster::Platform::Milliseconds() > Read<std::uint32_t>(window, NC2Layout::GlobalGameSettingsWindowOffset::LastRefreshTime) + 3000u)
 				update();
 
 			return true;
@@ -422,7 +422,7 @@ namespace NC2InGameGuiMiscWindows
 			NXBaseGui::BaseWindow_Element_Add(window, element);
 		}
 
-		Write<std::uint32_t>(window, NC2Layout::GlobalGameSettingsWindowOffset::LastRefreshTime, timeGetTime());
+		Write<std::uint32_t>(window, NC2Layout::GlobalGameSettingsWindowOffset::LastRefreshTime, NRemaster::Platform::Milliseconds());
 	}
 
 	// Original function: FUN_004c2f2b; assistant captions are drawn over the native base.

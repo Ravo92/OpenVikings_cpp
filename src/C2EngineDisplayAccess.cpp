@@ -1,5 +1,5 @@
-#include "HardwareSpriteRenderer.h"
-#include "HardwareTerrainRenderer.h"
+#include "render/SpriteSubmission.h"
+#include "render/TerrainSubmission.h"
 #include "ApplicationGlobals.h"
 #include "C2E2LevelOfDetailManager.h"
 #include "C2EngineDisplayAccess.h"
@@ -15,7 +15,7 @@
 #include "C2MapMoveableAccess.h"
 #include "C2ObjectLayout.h"
 #include "C2RuntimeConstants.h"
-#include "CDAudioManager.h"
+#include "GameMusic.h"
 #include "GouraudShader.h"
 #include "NetworkSessionAccess.h"
 #include "RemasterLog.h"
@@ -35,7 +35,7 @@
 #include <memory>
 #include <new>
 #include <utility>
-#include <windows.h>
+#include "platform/Clock.h"
 
 // Untranslated original routines. The unused EDX parameter preserves the
 // ECX receiver and callee-popped stack of their Windows __thiscall interfaces.
@@ -1050,9 +1050,14 @@ namespace NC2E2
 			std::uint32_t center = 0;
 			DE_Misc_GetDisplayedCenterMapPosition(display, &center);
 			auto* output = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
-			const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
-			const auto* presentation = application != nullptr ? application->GetDisplay() : nullptr;
-			const bool cacheable = sizeof(void*) == 8 && NRemaster::Rendering::IsHardwareRendererSelected() && presentation != nullptr && presentation->IsMainWorldBitmap(output);
+			bool cacheable = false;
+
+			if constexpr (NRemaster::Rendering::HasHardwareTerrain)
+			{
+				const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
+				const auto* presentation = application != nullptr ? application->GetDisplay() : nullptr;
+				cacheable = sizeof(void*) == 8 && NRemaster::Rendering::IsHardwareRendererSelected() && presentation != nullptr && presentation->IsMainWorldBitmap(output);
+			}
 
 			if (cacheable && (gCachedScrollDisplay == nullptr || gCachedScrollDisplay == display))
 			{
@@ -1300,11 +1305,11 @@ namespace NC2E2
 		rectangle.y = 0;
 
 		std::memcpy(displayBytes + NC2Layout::EngineDisplayOffset::BufferRectangle, &rectangle, sizeof(rectangle));
-		const auto depth = Display_ReadField<std::int32_t>(displayBitmap, NXBasics::BitmapOffset::Depth);
+		const auto depth = displayBitmap->GetDepth();
 		const auto matches = [&](const std::unique_ptr<NXBasics::CBitmap>& bitmap)
 		{
 
-			return bitmap != nullptr && bitmap->GetRectangle() == rectangle && Display_ReadField<std::int32_t>(bitmap.get(), NXBasics::BitmapOffset::Depth) == depth;
+			return bitmap && bitmap->GetRectangle() == rectangle && bitmap->GetDepth() == depth;
 		};
 		const bool drawingReused = zoom < 0 && matches(bitmaps.drawing);
 		const bool terrainReused = matches(bitmaps.terrain);
@@ -1323,7 +1328,7 @@ namespace NC2E2
 		// Reload the assigned display bitmap at the original access point.
 		displayBitmap = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
 
-		const auto auxiliaryDepth = Display_ReadField<std::int32_t>(displayBitmap, NXBasics::BitmapOffset::Depth);
+		const auto auxiliaryDepth = displayBitmap->GetDepth();
 		auto* auxiliaryBitmap = terrainReused && auxiliaryDepth == depth ? bitmaps.terrain.release() : new (std::nothrow) NXBasics::CBitmap(rectangle, auxiliaryDepth);
 
 		Display_WriteField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::StaticBitmap, auxiliaryBitmap);
@@ -1512,7 +1517,7 @@ namespace NC2E2
 	// Original function: FUN_0047dbcf.
 	void DE_SpecialFX_Earthquake_Start(void* display, std::uint32_t durationMilliseconds)
 	{
-		const auto endTime = ::timeGetTime() + durationMilliseconds;
+		const auto endTime = NRemaster::Platform::Milliseconds() + durationMilliseconds;
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::EarthquakeOffsetX, 0u);
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::EarthquakeOffsetY, 0u);
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::EarthquakeEndTime, endTime);
@@ -1531,7 +1536,7 @@ namespace NC2E2
 		if (endTime == 0)
 			return;
 
-		if (::timeGetTime() > endTime)
+		if (NRemaster::Platform::Milliseconds() > endTime)
 		{
 			Display_WriteField(display, NC2Layout::EngineDisplayOffset::WantedWorldPixelX, Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::WantedWorldPixelX) - Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::EarthquakeOffsetX));
 			Display_WriteField(display, NC2Layout::EngineDisplayOffset::EarthquakeEndTime, 0u);
@@ -1635,10 +1640,13 @@ namespace NC2E2
 		auto* drawing = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
 		const bool zoomDrawing = drawing != Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
 
-		if (NRemaster::Rendering::TryCopyHardwareWrappedBitmap(source, drawing, NXBasics::SRectangle(x, y, NXBasics::Runtime_TimeSigned32(width), NXBasics::Runtime_TimeSigned32(height)), zoomDrawing))
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
 		{
+			if (NRemaster::Rendering::TryCopyHardwareWrappedBitmap(source, drawing, NXBasics::SRectangle(x, y, NXBasics::Runtime_TimeSigned32(width), NXBasics::Runtime_TimeSigned32(height)), zoomDrawing))
+			{
 
-			return;
+				return;
+			}
 		}
 
 		const std::int32_t remainingWidth = NXBasics::Runtime_TimeSigned32(width - static_cast<std::uint32_t>(x));
@@ -1766,13 +1774,13 @@ namespace NC2E2
 	bool Tool_Sound_IsCDAUsable()
 	{
 
-		return NCDAudioManager::CCDAudioManager::sTheObjectPtr != nullptr;
+		return NGameMusic::Disc() != nullptr;
 	}
 
 	// Original function: FUN_004910c5; l_DE_DrawForeground.
 	static void Display_DrawForeground(void* display)
 	{
-		NRemaster::Rendering::CSpritePass hardwareSprites(Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap));
+		[[maybe_unused]] const auto hardwareSprites = NRemaster::Rendering::BeginSpritePass(Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap), true);
 
 		DrawAtom_FishManager_DoDraw(display);
 
@@ -1844,7 +1852,7 @@ namespace NC2E2
 	// Original function: FUN_00485bf0; semantic name derived from Windows xrefs.
 	void WorldMusic_UpdateVisiblePlayerSelection()
 	{
-		if (gDirectMusicManager == nullptr)
+		if (NGameMusic::Score() == nullptr)
 		{
 
 			return;
@@ -1956,7 +1964,7 @@ namespace NC2E2
 	bool Tool_Sound_IsDMUsable()
 	{
 
-		return gDirectMusicManager != nullptr && NC2Logic::gGameStaticVars.networkGame == 0 && !NNetwork::Network_IsInSession();
+		return NGameMusic::Score() != nullptr && NC2Logic::gGameStaticVars.networkGame == 0 && !NNetwork::Network_IsInSession();
 	}
 }
 

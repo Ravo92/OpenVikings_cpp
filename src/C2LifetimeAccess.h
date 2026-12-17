@@ -40,17 +40,6 @@ namespace NC2Lifetime
 		Write<void*>(object, offset, nullptr);
 	}
 
-	// Original scalar CStorable deleting-destructor slot. Array deletion uses
-	// separately reconstructed vector wrappers, not a native scalar vtable slot.
-	inline void DeleteStorable(void* object)
-	{
-		if (object != nullptr)
-		{
-			using TDelete = void*(__thiscall*)(void*, std::uint32_t);
-			Read<TDelete>(Read<void*>(object, NC2Layout::StorableOffset::VirtualTable), NC2Layout::StorableVirtualTableOffset::DeletingDestructor)(object, 1);
-		}
-	}
-
 	template <class T, class F>
 	void DestroyOwned(T* object, F destruct)
 	{

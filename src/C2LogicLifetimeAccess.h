@@ -7,7 +7,6 @@ namespace NC2Logic
 	extern void* gGame;
 	void Game_ShutDown();
 	void Game_Destruct(void* game);
-	void GameControlStartupData_Clear(void* data);
 	void UserNetworkCommandManager_EmptyQueue(void* manager);
 	void* __fastcall UserNetworkCommandManager_Construct(void* manager, void* unusedEdx);
 	void GameMap_Destruct(void* map);

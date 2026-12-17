@@ -1,4 +1,3 @@
-#include "HardwareSpriteRenderer.h"
 #include "C2LifetimeAccess.h"
 #include "C2ObjectLayout.h"
 #include "XBitmap.h"
@@ -11,6 +10,16 @@
 
 namespace NXBasics
 {
+	namespace
+	{
+		// Each row contains BGR triples followed by padding to a four-byte boundary.
+		std::uint64_t RowBytes(std::uint32_t width)
+		{
+
+			return (3ull * width + 3) & ~3ull;
+		}
+	}
+
 	// Original function: FUN_004984eb.
 	CBitmapFileBMP::CBitmapFileBMP() : mFile(nullptr), mRowsWritten(0), mWidth(0), mHeight(0)
 	{
@@ -20,45 +29,62 @@ namespace NXBasics
 		static_assert(offsetof(CBitmapFileBMP, mHeight) == sizeof(void*) + 8);
 	}
 
-	// Original function: FUN_004984fc; bottom-up bands stop at the declared image height.
+	CBitmapFileBMP::~CBitmapFileBMP()
+	{
+		Close();
+	}
+
+	// Original function: FUN_004984fc. Bands arrive bottom first and may extend past the last row.
 	void CBitmapFileBMP::WriteBitmap(const CBitmap* bitmap)
 	{
-		using namespace NC2Lifetime;
+		if (!mFile || !bitmap || bitmap->GetDepth() != 2 || bitmap->GetRectangle().width != mWidth || mRowsWritten >= mHeight)
+			return;
 
-		if (mFile == nullptr || Read<std::uint32_t>(bitmap, NC2Layout::BitmapStorageOffset::Depth) != 2 || Read<std::int32_t>(bitmap, NC2Layout::BitmapStorageOffset::Width) != mWidth)
+		const auto* first = static_cast<const std::uint8_t*>(bitmap->GetUnclippedPixelPtr(0, 0));
+
+		if (!first)
+			return;
+
+		const auto rowBytes = static_cast<std::uint32_t>(RowBytes(mWidth));
+		RuntimeBuffer<std::uint8_t> row(static_cast<std::uint8_t*>(Runtime_Allocate(rowBytes)));
+
+		if (!row)
 		{
 
 			return;
 		}
 
-		const auto rowBytes = Runtime_TimeSigned32((static_cast<std::uint32_t>(mWidth) * 24u + 31u) & ~31u) / 8;
-		auto* row = static_cast<std::uint8_t*>(Runtime_Allocate(static_cast<std::uint32_t>(rowBytes)));
-		std::memset(row, 0, rowBytes);
+		std::memset(row.get(), 0, rowBytes);
 
-		NRemaster::Rendering::FlushHardwareSprites(bitmap, __FUNCTION__);
-
-		for (std::int32_t y = Read<std::int32_t>(bitmap, NC2Layout::BitmapStorageOffset::Height) - 1; y >= 0 && mRowsWritten < mHeight; --y)
+		for (auto y = bitmap->GetRectangle().height - 1; y >= 0 && mRowsWritten < mHeight; --y)
 		{
-			// 0040F522 resolves this pointer from +2C and the pixel stride at +30.
-			const auto* pixels = Read<const std::uint8_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory) + static_cast<std::uint32_t>(y) * Read<std::uint32_t>(bitmap, NC2Layout::BitmapStorageOffset::RowPixelCount) * 4u;
+			const auto* pixels = first + static_cast<std::size_t>(y) * bitmap->GetRowByteCount();
 
-			for (std::int32_t x = 0; x < mWidth; ++x)
+			for (std::size_t x = 0; x < static_cast<std::size_t>(mWidth); ++x)
 			{
-				std::memcpy(row + x * 3, pixels + x * 4, 3);
+				std::memcpy(row.get() + x * 3, pixels + x * 4, 3);
 			}
 
-			mFile->Write(row, rowBytes);
+			mFile->Write(row.get(), rowBytes);
 			++mRowsWritten;
 		}
-
-		if (row != nullptr)
-			Runtime_Free(row);
 	}
 
-	// Original function: FUN_004985c1; explicit little-endian packed 14-byte file header.
+	// Original function: FUN_004985c1.
 	void CBitmapFileBMP::Open(std::int32_t width, std::int32_t height, const char* filename)
 	{
 		using namespace NC2Lifetime;
+		Close();
+
+		if (!filename || !*filename || width <= 0 || height <= 0)
+			return;
+
+		const auto imageSize = RowBytes(width) * height;
+
+		if (imageSize > UINT32_MAX - 54u)
+			return;
+
+		const auto imageBytes = static_cast<std::uint32_t>(imageSize);
 		mRowsWritten = 0;
 		mWidth = width;
 		mHeight = height;
@@ -68,23 +94,26 @@ namespace NXBasics
 		Write(info, NC2Layout::BitmapInfoHeaderOffset::Height, height);
 		Write<std::uint16_t>(info, NC2Layout::BitmapInfoHeaderOffset::Planes, 1);
 		Write<std::uint16_t>(info, NC2Layout::BitmapInfoHeaderOffset::BitCount, 24);
-		const auto rowBytes = Runtime_TimeSigned32((static_cast<std::uint32_t>(width) * 24u + 31u) & ~31u) / 8;
-		const auto imageBytes = static_cast<std::uint32_t>(rowBytes) * static_cast<std::uint32_t>(height);
 		Write(info, NC2Layout::BitmapInfoHeaderOffset::ImageSize, imageBytes);
 		std::byte header[14]{ };
 		Write<std::uint16_t>(header, NC2Layout::BitmapFileHeaderOffset::Signature, 0x4D42);
 		Write(header, NC2Layout::BitmapFileHeaderOffset::FileSize, imageBytes + 54u);
 		Write<std::uint32_t>(header, NC2Layout::BitmapFileHeaderOffset::PixelDataOffset, 54);
 
-		if (mFile != nullptr)
+		void* memory = Runtime_AllocateWithNewHandler(sizeof(CFile));
+
+		if (!memory)
+			return;
+
+		mFile = ::new (memory) CFile(filename, false);
+
+		if (!mFile->OpenForWriting(true))
 		{
-			mFile->Delete(1);
-			mFile = nullptr;
+			Close();
+
+			return;
 		}
 
-		void* memory = Runtime_AllocateWithNewHandler(sizeof(CFile));
-		mFile = memory == nullptr ? nullptr : new (memory) CFile(filename, false);
-		mFile->OpenForWriting(true);
 		mFile->Write(header, sizeof(header));
 		mFile->Write(info, sizeof(info));
 	}

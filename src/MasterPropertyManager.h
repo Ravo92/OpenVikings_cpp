@@ -44,7 +44,7 @@ namespace NMasterPropertyManager
 		void Property_WorkOnIniFile(const char* fileName);
 
 		// Original function: FUN_004e163b
-		std::int32_t Property_GetIntegerValue(const char* propertyName);
+		std::int32_t Property_GetIntegerValue(const char* propertyName, std::int32_t fallback = 0);
 
 		// Original function: FUN_004e1658
 		const char* Property_GetStringValuePtr(const char* propertyName);
@@ -90,8 +90,8 @@ namespace NMasterPropertyManager
 		// Original function: FUN_004e1765
 		void l_Property_RemoveAndDelete(SProperty* property);
 
-		std::uint8_t mState;     // +0x00; meaning not yet identified.
-		std::byte mPadding01[3]; // +0x01; not initialized by the constructor.
+		std::uint8_t mState;     // +0x00
+		std::byte mPadding01[3]; // +0x01
 		SObjectVars mProperties; // +0x04
 	};
 

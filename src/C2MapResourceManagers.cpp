@@ -381,9 +381,9 @@ namespace NC2Logic
 	// Original function: FUN_00426f84.
 	void CMapLandscapeAutoTransitionManager::System_DoOneGameTick()
 	{
-		// Remaster: old saves may contain falling trees whose failed transition timer was discarded.
+		// Older saves can contain falling trees with a missing transition timer.
 
-		if (gFallingTreeTimersNeedRepair && gGameMapStaticStorage != nullptr && mRecords != nullptr)
+		if (gFallingTreeTimersNeedRepair && mRecords != nullptr)
 		{
 			const auto width = Read<std::uint16_t>(gGameMapStaticStorage, NC2Layout::GameMapOffset::MicroWidth);
 			const auto count = Read<std::uint32_t>(gGameMapStaticStorage, NC2Layout::GameMapOffset::MicroPointCount);

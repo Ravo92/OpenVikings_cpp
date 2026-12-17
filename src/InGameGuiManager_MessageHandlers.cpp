@@ -36,7 +36,7 @@
 
 #include <array>
 #include <cstring>
-#include <Windows.h>
+#include "platform/Clock.h"
 
 namespace
 {
@@ -314,13 +314,8 @@ namespace
 				if (std::strlen(text) != 0)
 				{
 					char caption[100];
-					NXBasics::Runtime_PrintString(caption, "%s> %s", NNetwork::Network_GetCallsign(), text);
-					wchar_t record[128]{ };
-					NNetwork::CopyNetworkUtf8ToWide(record + 1, caption, 127);
-					record[0] = 1;
-
-					if (gGameStaticVars.networkGame != 0 && NNetwork::Network_IsInSession())
-						NNetwork::SendDynamicNetworkChatMessage(&gDynamicNetworkData, 0, record);
+					NXBasics::Runtime_PrintStringN(caption, sizeof(caption), "%s> %s", NNetwork::Network_GetCallsign(), text);
+					NNetwork::Network_SendText(SwitchIds::NetworkApplicationMessage::ChatText, caption);
 
 					FXTool_Chat();
 				}
@@ -598,9 +593,9 @@ namespace
 
 		if (key == 'S')
 		{
-			const auto start = timeGetTime();
+			const auto start = NRemaster::Platform::Milliseconds();
 			GameIO_Savegame_Save("user_quicksave", nullptr, 0);
-			const auto duration = timeGetTime() - start;
+			const auto duration = NRemaster::Platform::Milliseconds() - start;
 			manager->MiscWindows_StringOutputWindow_PrintStringV(StringTool_GetMiscMenuStringPtr(81), static_cast<double>(duration) * static_cast<double>(0.001f));
 			return confirm();
 		}
@@ -635,8 +630,6 @@ namespace
 				NXBasics::CBitmapFileBMP writer;
 				writer.Open(area.width, area.height, filename);
 				writer.WriteBitmap(&bitmap);
-				writer.Close();
-				writer.Close();
 			}
 			manager->MiscWindows_StringOutputWindow_PrintStringV(StringTool_GetMiscMenuStringPtr(84));
 			return confirm();

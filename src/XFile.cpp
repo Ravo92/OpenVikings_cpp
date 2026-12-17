@@ -10,6 +10,186 @@
 
 namespace NXBasics
 {
+	// Original function: FUN_0040665d
+	// Mac symbol: NXBasics::CSimpleFileLibrary::CSimpleFileLibrary(char const*).
+	static bool ReadArchive(SArchiveState& state, const char* fileName)
+	{
+		void* fileStorage = Runtime_AllocateWithNewHandler(sizeof(CFile), 1);
+
+		if (fileStorage == nullptr)
+			return false;
+
+		state.archiveFile = ::new (fileStorage) CFile(fileName, true);
+		const auto descriptor = SFileAccess::Descriptor(*state.archiveFile);
+
+		if (descriptor == -1)
+			return false;
+
+		const auto archiveSize = File_GetSize(state.archiveFile);
+
+		if (archiveSize < 12u || archiveSize == UINT32_MAX)
+			return false;
+
+		std::uint32_t remaining = archiveSize;
+		const auto read = [descriptor, &remaining](void* data, std::uint32_t bytes) -> bool
+		{
+			if (bytes > remaining || bytes > INT32_MAX || (bytes != 0 && Runtime_Read(static_cast<std::uint32_t>(descriptor), data, bytes) != static_cast<std::int32_t>(bytes)))
+				return false;
+
+			remaining -= bytes;
+
+			return true;
+		};
+		std::uint32_t ignoredHeader = 0, directoryCount = 0, fileCount = 0;
+
+		if (!read(&ignoredHeader, 4) || !read(&directoryCount, 4) || !read(&fileCount, 4))
+			return false;
+
+		if (directoryCount > remaining / 8u || fileCount > (remaining - directoryCount * 8u) / 12u)
+			return false;
+
+		if (directoryCount != 0)
+		{
+			state.directoryEntries = static_cast<SArchiveDirectoryEntry*>(Runtime_AllocateArrayWithNewHandler(directoryCount, sizeof(SArchiveDirectoryEntry)));
+
+			if (state.directoryEntries == nullptr)
+				return false;
+
+			std::memset(state.directoryEntries, 0, directoryCount * sizeof(SArchiveDirectoryEntry));
+		}
+
+		if (fileCount != 0)
+		{
+			state.entries = static_cast<SArchiveFileEntry*>(Runtime_AllocateArrayWithNewHandler(fileCount, sizeof(SArchiveFileEntry)));
+
+			if (state.entries == nullptr)
+				return false;
+
+			std::memset(state.entries, 0, fileCount * sizeof(SArchiveFileEntry));
+		}
+
+		for (std::uint32_t i = 0; i < directoryCount; ++i)
+		{
+			std::uint32_t nameLength = 0;
+
+			if (!read(&nameLength, 4) || remaining < 4 || nameLength > remaining - 4u || nameLength == UINT32_MAX)
+				return false;
+
+			auto& entry = *::new (state.directoryEntries + i) SArchiveDirectoryEntry{ };
+			entry.name = static_cast<char*>(Runtime_AllocateWithNewHandler(nameLength + 1u, 1));
+
+			if (entry.name == nullptr)
+				return false;
+
+			++state.directoryEntryCount;
+			entry.name[nameLength] = '\0';
+
+			if (!read(entry.name, nameLength) || !read(&entry.value, 4))
+				return false;
+		}
+
+		for (std::uint32_t i = 0; i < fileCount; ++i)
+		{
+			std::uint32_t nameLength = 0;
+
+			if (!read(&nameLength, 4) || remaining < 8 || nameLength > remaining - 8u || nameLength == UINT32_MAX)
+				return false;
+
+			auto& entry = *::new (state.entries + i) SArchiveFileEntry{ };
+			entry.name = static_cast<char*>(Runtime_AllocateWithNewHandler(nameLength + 1u, 1));
+
+			if (entry.name == nullptr)
+				return false;
+
+			++state.entryCount;
+			entry.name[nameLength] = '\0';
+
+			if (!read(entry.name, nameLength) || !read(&entry.fileOffset, 4) || !read(&entry.fileSize, 4) || entry.fileOffset > archiveSize || entry.fileSize > archiveSize - entry.fileOffset)
+				return false;
+
+			entry.nameCheck = Archive_CalculateNameCheck(entry.name);
+		}
+
+		return true;
+	}
+
+	// Original function: FUN_004067d7
+	// Mac symbol: NXBasics::CSimpleFileLibrary::~CSimpleFileLibrary().
+	void ArchiveDeleter::operator()(SArchiveState* state) const noexcept
+	{
+		CFile::FileSystem_FileLibrary_Remove(state);
+
+		for (std::uint32_t index = 0; index < state->entryCount; ++index)
+		{
+			Runtime_Free(state->entries[index].name);
+		}
+
+		Runtime_Free(state->entries);
+
+		for (std::uint32_t index = 0; index < state->directoryEntryCount; ++index)
+		{
+			Runtime_Free(state->directoryEntries[index].name);
+		}
+
+		Runtime_Free(state->directoryEntries);
+
+		CFile* archiveFile = state->archiveFile;
+
+		if (archiveFile != nullptr)
+		{
+			archiveFile->~CFile();
+			Runtime_Free(archiveFile);
+		}
+
+		Runtime_Free(state);
+	}
+
+	MountedArchive MountArchive(const char* path)
+	{
+		if (!path || !*path || !CFile::FileSystem_Tool_FileExists(path, false))
+			return { };
+
+		auto* storage = Runtime_AllocateWithNewHandler(sizeof(SArchiveState));
+
+		if (!storage)
+			return { };
+
+		MountedArchive archive(::new (storage) SArchiveState{ });
+
+		if (!ReadArchive(*archive, path))
+		{
+			archive.reset();
+			ReportFatalError("NXBasics::CSimpleFileLibrary: invalid, truncated or unavailable archive");
+			return { };
+		}
+
+		if (CFile::FileSystem_FileLibrary_Add(archive.get()) < 0)
+			return { };
+
+		return archive;
+	}
+
+	ScopedSystemPath::ScopedSystemPath(const char* name, const char* path)
+	{
+		if (!name || !path)
+		{
+
+			return;
+		}
+
+		const auto previous = CFile::FileSystem_SystemPathName_GetId(name);
+
+		if (previous >= 0)
+			mPrevious = CFile::mStaticVars.systemPathNames[previous];
+
+		mSlot = CFile::FileSystem_SystemPathName_Set(name, path);
+	}
+
+	ScopedSystemPath::~ScopedSystemPath()
+	{
+		if (mSlot >= 0)
+			CFile::mStaticVars.systemPathNames[mSlot] = mPrevious;
+	}
 
 	// Original function: FUN_00405d8b
 	CFile::CFile(const char* fileName, bool openForReading)
@@ -222,7 +402,7 @@ namespace NXBasics
 	}
 
 	// Original function: FUN_004064e4
-	std::int32_t CFile::FileSystem_FileLibrary_Add(void* fileLibrary)
+	std::int32_t CFile::FileSystem_FileLibrary_Add(SArchiveState* fileLibrary)
 	{
 		if (fileLibrary == nullptr)
 		{
@@ -243,18 +423,9 @@ namespace NXBasics
 	}
 
 	// Original function: FUN_00406510
-	std::int32_t CFile::FileSystem_FileLibrary_Remove(void* fileLibrary)
+	std::int32_t CFile::FileSystem_FileLibrary_Remove(SArchiveState* fileLibrary)
 	{
-		if (fileLibrary == nullptr)
-		{
-			return -1;
-		}
-
-		const auto* state = static_cast<const SArchiveState*>(fileLibrary);
-
-		// Preserve the original prerequisite for removing a registration.
-
-		if (state->archiveFile == nullptr)
+		if (!fileLibrary || !fileLibrary->archiveFile)
 		{
 			return -1;
 		}

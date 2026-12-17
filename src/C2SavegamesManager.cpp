@@ -28,14 +28,10 @@ namespace NC2Logic
 	}
 
 	// Original function: FUN_00415df6.
-	CSavegamesManager::CSavegamesManager() : mSavegames(false)
+	CSavegamesManager::CSavegamesManager() : mNextUniqueId(1), mSavegameType(1), mSortType(3), mSavegames(false)
 	{
 		gSavegamesManager = this;
-		std::memset(this, 0, 12);
 		std::memset(gCurrentPlayerSavegameDirectory, 0, sizeof(gCurrentPlayerSavegameDirectory));
-		mNextUniqueId = 1;
-		mSavegameType = 1;
-		mSortType = 3;
 		l_SavegameList_Update();
 	}
 

@@ -1,19 +1,13 @@
-#include "ApplicationGlobals.h"
-#include "CDAudioManager.h"
-#include "DMManager.h"
+#include "GameMusic.h"
 #include "DSManager.h"
 #include "MasterControlProgram.h"
-#include "SwitchIdentifiers.h"
 #include "X2DApplication.h"
-#include "XCrtFileAccess.h"
 
-#include <cstddef>
-#include <cstdint>
-#include <Windows.h>
+#include <thread>
+#include <chrono>
 
 namespace NMasterControlProgram
 {
-
 	// Original function: FUN_0040234f
 	bool CMasterControlProgram::System_ProgramState_StartUpSystem()
 	{
@@ -24,7 +18,7 @@ namespace NMasterControlProgram
 	// Original function: FUN_0040235c
 	bool CMasterControlProgram::System_ProgramState_Start(TProgramState programState)
 	{
-		if (mProgramState != static_cast<std::int32_t>(TProgramState::None))
+		if (mProgramState != TProgramState::None)
 		{
 			return false;
 		}
@@ -54,21 +48,24 @@ namespace NMasterControlProgram
 	{
 		switch (mProgramState)
 		{
-			case SwitchIds::ProgramState::TitleScreen:
+			case TProgramState::TitleScreen:
 				System_ProgramState_TitleScreen_ShutDown();
 				break;
 
-			case SwitchIds::ProgramState::MainMenu:
+			case TProgramState::MainMenu:
 				System_ProgramState_MainMenu_ShutDown();
 				break;
 
-			case SwitchIds::ProgramState::Game:
-			case SwitchIds::ProgramState::GameAlternate:
+			case TProgramState::Game:
+			case TProgramState::GameAlternate:
 				System_ProgramState_Game_ShutDown();
 				break;
 
-			case SwitchIds::ProgramState::PreIngameFmv:
+			case TProgramState::PreIngameFmv:
 				System_ProgramState_PreIngameFmv_ShutDown();
+				break;
+
+			default:
 				break;
 		}
 	}
@@ -76,14 +73,14 @@ namespace NMasterControlProgram
 	// Original function: FUN_004023de
 	void CMasterControlProgram::System_ProgramState_ChangeNextTimePossible(TProgramState programState, bool forceChange)
 	{
-		mWantedProgramState = static_cast<std::int32_t>(programState);
+		mWantedProgramState = programState;
 		mForceProgramStateChange = forceChange;
 	}
 
 	// Original function: FUN_004023ef
 	void CMasterControlProgram::System_ProgramState_ExecuteWantedChange()
 	{
-		if (mWantedProgramState == 0)
+		if (mWantedProgramState == TProgramState::NoRequest)
 		{
 
 			return;
@@ -92,10 +89,12 @@ namespace NMasterControlProgram
 		if (mWantedProgramState != mProgramState || mForceProgramStateChange)
 		{
 			System_ProgramState_EndCurrent();
-			System_ProgramState_Start(static_cast<TProgramState>(mWantedProgramState));
+
+			if (!System_ProgramState_Start(mWantedProgramState))
+				RequestExit();
 		}
 
-		mWantedProgramState = 0;
+		mWantedProgramState = TProgramState::NoRequest;
 		mForceProgramStateChange = false;
 	}
 
@@ -104,50 +103,42 @@ namespace NMasterControlProgram
 	{
 		switch (mProgramState)
 		{
-			case SwitchIds::ProgramState::TitleScreen:
+			case TProgramState::TitleScreen:
 				System_ProgramState_TitleScreen_Update();
 				break;
 
-			case SwitchIds::ProgramState::MainMenu:
+			case TProgramState::MainMenu:
 				System_ProgramState_MainMenu_Update();
 				break;
 
-			case SwitchIds::ProgramState::Game:
-			case SwitchIds::ProgramState::GameAlternate:
+			case TProgramState::Game:
+			case TProgramState::GameAlternate:
 				System_ProgramState_Game_Update();
 				break;
 
-			case SwitchIds::ProgramState::PreIngameFmv:
+			case TProgramState::PreIngameFmv:
 				System_ProgramState_PreIngameFmv_Update();
+				break;
+
+			default:
 				break;
 		}
 
-		if (NDSManager::CManager::sTheObjectPtr != nullptr)
-		{
-			NDSManager::CManager::sTheObjectPtr->System_Update();
-		}
+		if (auto* sound = NDSManager::CManager::sTheObjectPtr)
+			sound->System_Update();
 
-		if (gDirectMusicManager != nullptr)
-		{
-			NDMManager::Update(gDirectMusicManager);
-			// Remaster: the music thread reports and releases its own error strings.
-		}
-
-		if (NCDAudioManager::CCDAudioManager::sTheObjectPtr != nullptr)
-		{
-			NCDAudioManager::CCDAudioManager::sTheObjectPtr->CheckLoopTrack();
-		}
-
-		NXSys2DApp::CApplication::sTheObjectPtr->UpdateDisplay();
+		NGameMusic::Update();
+		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
+		app->UpdateDisplay();
 
 		DisplayResolution_CheckChangeRequest();
 		System_ProgramState_ExecuteWantedChange();
 
-		if (!NXSys2DApp::CApplication::sTheObjectPtr->IsWindowActive() && !NXSys2DApp::CApplication::sTheObjectPtr->IsApplicationActive())
+		if (!app->IsWindowActive() && !app->IsApplicationActive())
 		{
-			Sleep(10);
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
 
-		return reinterpret_cast<const std::uint8_t*>(this)[9] != 0;
+		return mExitRequested;
 	}
 }

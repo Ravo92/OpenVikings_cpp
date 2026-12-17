@@ -1,10 +1,11 @@
-#include "HardwareSpriteRenderer.h"
+#include "render/FrameRenderer.h"
+#include "render/SpriteSubmission.h"
 #include "XFont.h"
 #include "OriginalStrings.h"
 #include "SwitchIdentifiers.h"
 #include "XBasicTypes.h"
 #include "XBitmap.h"
-#include "X2DDisplay.h"
+#include "render/Hud.h"
 #include "XBitmapTools.h"
 #include "XCrtFileAccess.h"
 #include "XDiagnostics.h"
@@ -18,6 +19,7 @@
 #include "XStorableIO.h"
 #include "XSystemManager.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstddef>
 #include <cstring>
@@ -25,6 +27,57 @@
 
 namespace NXBasics
 {
+	void CBitmap::RemapBrightness(CPalette* palette)
+	{
+		if (mDepth != 2 || !palette)
+			return;
+
+		const auto* table = Palette_GetTrueColorTablePtr(palette);
+
+		if (!table)
+			return;
+
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (NRemaster::Rendering::SubmitHardwareRemap(this, table))
+			{
+
+				return;
+			}
+		}
+
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+
+		for (int y = 0; y < mRectangle.height; ++y)
+		{
+			auto* row = mTrueColorMemory + static_cast<std::size_t>(y) * mRowPixelCount;
+
+			for (int x = 0; x < mRectangle.width; ++x)
+			{
+				const auto pixel = row[x];
+				const auto brightness = (std::max)({ pixel & 255u, (pixel >> 8) & 255u, (pixel >> 16) & 255u });
+				row[x] = table[brightness];
+			}
+		}
+	}
+
+	void CBitmap::BlitToFrame(std::uint32_t* output, int width, int height, int x, int y) const
+	{
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+		const std::uint32_t* table = nullptr;
+
+		if (mBytesPerPixel == 1)
+		{
+			table = GetTrueColorTablePtr();
+		}
+		else if (mBytesPerPixel == 2)
+		{
+			table = NXBasics::g16BitPixelConverter->GetTrueColorConvertTablePtr();
+		}
+
+		NRemaster::Rendering::BlitBitmap(output, width, height, x, y, mRawMemory, mRectangle.width, mRectangle.height, mRowPixelCount, mBytesPerPixel, table);
+	}
+
 	template <typename T>
 
 	T* BitmapPixelAddress(T* pixels, std::uint32_t index)
@@ -120,7 +173,8 @@ namespace NXBasics
 	// Original function: FUN_0040c6bf
 	CBitmap::~CBitmap()
 	{
-		NRemaster::Rendering::ReleaseHardwareBitmap(this);
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+			NRemaster::Rendering::ReleaseHardwareBitmap(this);
 
 		auto* memory = static_cast<CMemory*>(mMemory);
 
@@ -140,7 +194,7 @@ namespace NXBasics
 	// Original function: FUN_0040c734
 	void CBitmap::Storable_SaveData(void* file)
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		if (mIsVirtual != 0)
 		{
@@ -341,7 +395,7 @@ namespace NXBasics
 
 		if (pixels == nullptr)
 		{
-			NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+			NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 			return;
 		}
@@ -349,7 +403,7 @@ namespace NXBasics
 		switch (mDepth)
 		{
 			case SwitchIds::BitmapDepth::Indexed8:
-				NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+				NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 				XB_Tool_Byte_FillBlock(pixels, static_cast<std::uint32_t>(mRectangle.width), mRectangle.height, mRowPixelCount, colorIndex);
 				break;
 
@@ -367,7 +421,7 @@ namespace NXBasics
 				break;
 			}
 			default:
-				NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+				NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 				break;
 		}
 	}
@@ -375,10 +429,13 @@ namespace NXBasics
 	// Original function: FUN_0040ca04
 	void CBitmap::Fill(std::uint16_t color)
 	{
-		if (mDepth == 1 && NRemaster::Rendering::SubmitHardwareFill(this, mRectangle, color))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mDepth == 1 && NRemaster::Rendering::SubmitHardwareFill(this, mRectangle, color))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		std::uint16_t* pixels = mHighColorMemory;
 
@@ -394,10 +451,13 @@ namespace NXBasics
 	// Original function: FUN_0040ca2a
 	void CBitmap::Fill(std::uint32_t color)
 	{
-		if (mDepth == 2 && NRemaster::Rendering::SubmitHardwareFill(this, mRectangle, color))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mDepth == 2 && NRemaster::Rendering::SubmitHardwareFill(this, mRectangle, color))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		std::uint32_t* pixels = mTrueColorMemory;
 
@@ -449,10 +509,13 @@ namespace NXBasics
 	// unchecked source dimensions, including zero-size nontermination.
 	void CBitmap::FillWithBitmap(CBitmap* sourceBitmap, std::int32_t x, std::int32_t y)
 	{
-		if (mRawMemory != nullptr && sourceBitmap->mRawMemory != nullptr && NRemaster::Rendering::TryTileHardwareBitmap(sourceBitmap, this, x, y))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mRawMemory != nullptr && sourceBitmap->mRawMemory != nullptr && NRemaster::Rendering::TryTileHardwareBitmap(sourceBitmap, this, x, y))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		if (mRawMemory == nullptr || sourceBitmap->mRawMemory == nullptr)
 		{
@@ -484,11 +547,14 @@ namespace NXBasics
 	// Original function: FUN_0040cb4c
 	void CBitmap::CopyIntoBitmap(CBitmap* destination, std::int32_t destinationX, std::int32_t destinationY) const
 	{
-		if (NRemaster::Rendering::TryCopyHardwareBitmap(this, destination, destinationX, destinationY))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (NRemaster::Rendering::TryCopyHardwareBitmap(this, destination, destinationX, destinationY))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
-		NRemaster::Rendering::FlushHardwareSprites(destination, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(destination, __FUNCTION__);
 
 		enum class CopyMode
 		{
@@ -650,11 +716,14 @@ namespace NXBasics
 	// Original function: FUN_0040d010; only indexed source bitmaps are supported.
 	void CBitmap::CopyIntoBitmap_ColorKeyed(CBitmap* destination, std::int32_t destinationX, std::int32_t destinationY, std::uint8_t colorKey) const
 	{
-		if (mDepth == 0 && NRemaster::Rendering::TryDrawHardwareBitmapImage(this, destination, destinationX, destinationY, NRemaster::Rendering::EBitmapImageMode::ColourKeyed, colorKey))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mDepth == 0 && NRemaster::Rendering::TryDrawHardwareBitmapImage(this, destination, destinationX, destinationY, NRemaster::Rendering::EBitmapImageMode::ColourKeyed, colorKey))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
-		NRemaster::Rendering::FlushHardwareSprites(destination, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(destination, __FUNCTION__);
 
 		if (mDepth != 0 || mRawMemory == nullptr || destination->mRawMemory == nullptr)
 			return;
@@ -725,8 +794,8 @@ namespace NXBasics
 	// Original function: FUN_0040d1f8.
 	void CBitmap::CopyIntoBitmap_HalfSize(CBitmap* destination, std::int32_t destinationX, std::int32_t destinationY) const
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
-		NRemaster::Rendering::FlushHardwareSprites(destination, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(destination, __FUNCTION__);
 
 		if (mDepth != destination->mDepth || mRawMemory == nullptr || destination->mRawMemory == nullptr)
 			return;
@@ -790,11 +859,14 @@ namespace NXBasics
 	// Original function: FUN_0040d3f8; the packed-copy path keeps its original look-ahead reads.
 	void CBitmap::CopyIntoBitmap_HalfSize_Optimized(CBitmap* destination) const
 	{
-		if (NRemaster::Rendering::TryCopyHardwareBitmap(this, destination, 0, 0, true))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (NRemaster::Rendering::TryCopyHardwareBitmap(this, destination, 0, 0, true))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
-		NRemaster::Rendering::FlushHardwareSprites(destination, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(destination, __FUNCTION__);
 
 		const auto sourceWidth = static_cast<std::uint32_t>(mRectangle.width);
 		const auto destinationWidth = static_cast<std::uint32_t>(destination->mRectangle.width);
@@ -860,8 +932,8 @@ namespace NXBasics
 	// Original function: FUN_0040d56b
 	void CBitmap::CopyIntoBitmap_FitIn(CBitmap* destination) const
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
-		NRemaster::Rendering::FlushHardwareSprites(destination, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(destination, __FUNCTION__);
 
 		if (mRawMemory == nullptr)
 			return;
@@ -995,7 +1067,7 @@ namespace NXBasics
 	// Original function: FUN_0040d7f5.
 	void CBitmap::Draw_SetPixel(std::int32_t x, std::int32_t y, std::uint8_t color)
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		if (mRawMemory == nullptr || x < mRectangle.x || x > Runtime_TimeSigned32(mRightBits) || y < mRectangle.y || y > Runtime_TimeSigned32(mBottomBits))
 		{
@@ -1022,10 +1094,13 @@ namespace NXBasics
 	// Original function: FUN_0040d872.
 	void CBitmap::Draw_SetPixel(std::int32_t x, std::int32_t y, std::uint16_t color)
 	{
-		if (mDepth == 1 && NRemaster::Rendering::SubmitHardwareFill(this, SRectangle(x, y, 1, 1), color))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mDepth == 1 && NRemaster::Rendering::SubmitHardwareFill(this, SRectangle(x, y, 1, 1), color))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		if (mRawMemory == nullptr || x < mRectangle.x || x > Runtime_TimeSigned32(mRightBits) || y < mRectangle.y || y > Runtime_TimeSigned32(mBottomBits))
 		{
@@ -1042,10 +1117,13 @@ namespace NXBasics
 	// Original function: FUN_0040d8b3.
 	void CBitmap::Draw_SetPixel(std::int32_t x, std::int32_t y, std::uint32_t color)
 	{
-		if (mDepth == 2 && NRemaster::Rendering::SubmitHardwareFill(this, SRectangle(x, y, 1, 1), color))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mDepth == 2 && NRemaster::Rendering::SubmitHardwareFill(this, SRectangle(x, y, 1, 1), color))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		if (mRawMemory == nullptr || x < mRectangle.x || x > Runtime_TimeSigned32(mRightBits) || y < mRectangle.y || y > Runtime_TimeSigned32(mBottomBits))
 		{
@@ -1130,7 +1208,7 @@ namespace NXBasics
 	// Original function: FUN_0040d96f; deliberately skips memory and bounds checks.
 	void CBitmap::Draw_SetPixelUnclipped(std::int32_t x, std::int32_t y, const SColorRGB& color)
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		switch (mDepth)
 		{
@@ -1218,7 +1296,7 @@ namespace NXBasics
 	// Original function: FUN_0040e265.
 	void CBitmap::Draw_Line(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::uint16_t color)
 	{
-		const NRemaster::Rendering::CSpritePass pixels(this, false, true);
+		[[maybe_unused]] const auto pixels = NRemaster::Rendering::BeginSpritePass(this, false, true);
 
 		if (mRawMemory == nullptr)
 			return;
@@ -1283,7 +1361,7 @@ namespace NXBasics
 	// Original function: FUN_0040e39b.
 	void CBitmap::Draw_Line(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::uint32_t color)
 	{
-		const NRemaster::Rendering::CSpritePass pixels(this, false, true);
+		[[maybe_unused]] const auto pixels = NRemaster::Rendering::BeginSpritePass(this, false, true);
 
 		if (mRawMemory == nullptr)
 			return;
@@ -1383,7 +1461,7 @@ namespace NXBasics
 	// Original function: FUN_0040e67f.
 	void CBitmap::Draw_Circle(std::int32_t x, std::int32_t y, std::uint32_t radius, std::uint16_t color)
 	{
-		const NRemaster::Rendering::CSpritePass pixels(this, false, true);
+		[[maybe_unused]] const auto pixels = NRemaster::Rendering::BeginSpritePass(this, false, true);
 		std::uint32_t offset = 0, error = 3u - 2u * radius, fourRadius = 4u * radius;
 
 		if (Runtime_TimeSigned32(radius) < 0)
@@ -1419,7 +1497,7 @@ namespace NXBasics
 	// Original function: FUN_0040e79e.
 	void CBitmap::Draw_Circle(std::int32_t x, std::int32_t y, std::uint32_t radius, std::uint32_t color)
 	{
-		const NRemaster::Rendering::CSpritePass pixels(this, false, true);
+		[[maybe_unused]] const auto pixels = NRemaster::Rendering::BeginSpritePass(this, false, true);
 		std::uint32_t offset = 0, error = 3u - 2u * radius, fourRadius = 4u * radius;
 
 		if (Runtime_TimeSigned32(radius) < 0)
@@ -1455,7 +1533,7 @@ namespace NXBasics
 	// Original function: FUN_0040d9ee
 	std::uint8_t CBitmap::Draw_GetPixel(std::int32_t x, std::int32_t y) const
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		const auto* pixels = mRawMemory;
 
@@ -1491,7 +1569,7 @@ namespace NXBasics
 	// Original function: FUN_0040da2b
 	std::uint16_t CBitmap::Draw_GetPixel_Word(std::int32_t x, std::int32_t y) const
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		const auto* pixels = mHighColorMemory;
 
@@ -1527,7 +1605,7 @@ namespace NXBasics
 	// Original function: FUN_0040da6a
 	std::uint32_t CBitmap::Draw_GetPixel_Long(std::int32_t x, std::int32_t y) const
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		const auto* pixels = mTrueColorMemory;
 
@@ -1562,7 +1640,7 @@ namespace NXBasics
 	// Original function: FUN_0040daa7
 	void CBitmap::Draw_Box(SRectangle rectangle, std::uint8_t colorIndex)
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		if (mRawMemory == nullptr)
 		{
@@ -1623,10 +1701,13 @@ namespace NXBasics
 	// Original function: FUN_0040db69
 	void CBitmap::Draw_Box(SRectangle rectangle, std::uint16_t color)
 	{
-		if (mDepth == 1 && NRemaster::Rendering::SubmitHardwareFill(this, rectangle, color))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mDepth == 1 && NRemaster::Rendering::SubmitHardwareFill(this, rectangle, color))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		rectangle.Validate();
 
@@ -1655,10 +1736,13 @@ namespace NXBasics
 	// Original function: FUN_0040dbc6
 	void CBitmap::Draw_Box(SRectangle rectangle, std::uint32_t color)
 	{
-		if (mDepth == 2 && NRemaster::Rendering::SubmitHardwareFill(this, rectangle, color))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (mDepth == 2 && NRemaster::Rendering::SubmitHardwareFill(this, rectangle, color))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		rectangle.Validate();
 
@@ -1728,7 +1812,7 @@ namespace NXBasics
 	// Original function: FUN_0040dd37
 	void CBitmap::Draw_Rectangle(SRectangle rectangle, std::uint16_t color)
 	{
-		const NRemaster::Rendering::CSpritePass edges(this, false, true);
+		[[maybe_unused]] const auto edges = NRemaster::Rendering::BeginSpritePass(this, false, true);
 		rectangle.Validate();
 
 		if (mRawMemory == nullptr)
@@ -1764,7 +1848,7 @@ namespace NXBasics
 			return;
 		}
 
-		const NRemaster::Rendering::CSpritePass edges(this, false, true);
+		[[maybe_unused]] const auto edges = NRemaster::Rendering::BeginSpritePass(this, false, true);
 		Draw_HorizontalLine(rectangle.x, rectangle.y, rectangle.width, color);
 		Draw_VerticalLine(rectangle.x, static_cast<std::uint32_t>(rectangle.y), rectangle.height, color);
 
@@ -1911,7 +1995,7 @@ namespace NXBasics
 		}
 
 		text = legacy.c_str();
-		const NRemaster::Rendering::CSpritePass glyphs(this, false);
+		[[maybe_unused]] const auto glyphs = NRemaster::Rendering::BeginSpritePass(this, false);
 
 		const std::uint32_t initialX = static_cast<std::uint32_t>(x);
 		std::uint32_t currentX = initialX;
@@ -2007,7 +2091,7 @@ namespace NXBasics
 		}
 
 		text = legacy.c_str();
-		const NRemaster::Rendering::CSpritePass glyphs(this, false);
+		[[maybe_unused]] const auto glyphs = NRemaster::Rendering::BeginSpritePass(this, false);
 
 		const std::uint32_t initialX = static_cast<std::uint32_t>(x);
 		std::uint32_t currentX = initialX;
@@ -2193,7 +2277,7 @@ namespace NXBasics
 	// Original function: FUN_0040eefa; pixels change in place, bitmap fields do not.
 	void CBitmap::ZoomIn() const
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		if (mRawMemory == nullptr)
 		{
@@ -2218,7 +2302,7 @@ namespace NXBasics
 	// Original function: FUN_0040f522; no memory or coordinate validation.
 	void* CBitmap::GetUnclippedPixelPtr(std::int32_t x, std::int32_t y) const
 	{
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		const auto index = mRowPixelCount * static_cast<std::uint32_t>(y) + static_cast<std::uint32_t>(x);
 
@@ -2243,10 +2327,13 @@ namespace NXBasics
 	// Original function: FUN_0040f589
 	void CBitmap::Tool_Darken(SRectangle rectangle)
 	{
-		if (NRemaster::Rendering::SubmitHardwareDarken(this, rectangle, 127, 127, 127))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (NRemaster::Rendering::SubmitHardwareDarken(this, rectangle, 127, 127, 127))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		const bool hud = NXSys2DApp::IsRemasterHudBitmap(this);
 
@@ -2320,10 +2407,13 @@ namespace NXBasics
 	// Original function: FUN_0040f688
 	void CBitmap::Tool_Darken(SRectangle rectangle, std::uint8_t redMask, std::uint8_t greenMask, std::uint8_t blueMask)
 	{
-		if (NRemaster::Rendering::SubmitHardwareDarken(this, rectangle, redMask, greenMask, blueMask))
-			return;
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+		{
+			if (NRemaster::Rendering::SubmitHardwareDarken(this, rectangle, redMask, greenMask, blueMask))
+				return;
+		}
 
-		NRemaster::Rendering::FlushHardwareSprites(this, __FUNCTION__);
+		NRemaster::Rendering::PrepareCpuAccess(this, __FUNCTION__);
 
 		const bool hud = NXSys2DApp::IsRemasterHudBitmap(this);
 

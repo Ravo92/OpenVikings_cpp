@@ -35,6 +35,5 @@ namespace NC2E2
 			file.Close();
 			Display_Destruct(display);
 		}
-		file.Close();
 	}
 }

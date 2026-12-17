@@ -1,6 +1,8 @@
 #pragma once
 
-#include <Windows.h>
+#ifndef _WIN32
+#include "platform/SDLKeyboard.h"
+#endif
 
 #include "X2DWindow.h"
 #include <cstddef>
@@ -13,45 +15,53 @@ namespace NXBasics
 
 namespace NXSys2DApp
 {
-	char FindCDDrive(const char* volumeName, const char* markerFileName);
-
 	using TApplicationCallback = void(__cdecl*)();
+#ifdef _WIN32
 	using TWindowMessageCallback = int(__cdecl*)(HWND windowHandle, UINT message, WPARAM wParam, LPARAM lParam);
+#else
+	using TWindowMessageCallback = int (*)(SDL_Window*, const SDL_Event&);
+#endif
 
 	struct SApplicationControl
 	{
 		// Original function: FUN_00479076
-		SApplicationControl();
+		SApplicationControl() = default;
 
-		HINSTANCE instance;
-		HINSTANCE previousInstance;
-		LPSTR commandLine;
-		int showCommand;
+#ifdef _WIN32
+		HINSTANCE instance = nullptr;
+		HINSTANCE previousInstance = nullptr;
+		char* commandLine = nullptr;
+		int showCommand = 0;
+#else
+		char* commandLine = nullptr;
+#endif
 
-		bool fullscreen;
-		std::byte padding11[3];
+		bool fullscreen = false;
+		std::byte padding11[3]{ };
 
-		std::int32_t screenWidth;
-		std::int32_t screenHeight;
-		std::int32_t screenDepth;
+		std::int32_t screenWidth = 800;
+		std::int32_t screenHeight = 600;
+		std::int32_t screenDepth = 32;
 
-		std::int32_t minimumScreenWidth;
-		std::int32_t minimumScreenHeight;
-		std::int32_t minimumScreenDepth;
+		std::int32_t minimumScreenWidth = 640;
+		std::int32_t minimumScreenHeight = 400;
+		std::int32_t minimumScreenDepth = 32;
 
-		std::int32_t maximumScreenWidth;
-		std::int32_t maximumScreenHeight;
-		std::int32_t maximumScreenDepth;
+		std::int32_t maximumScreenWidth = 1600;
+		std::int32_t maximumScreenHeight = 1200;
+		std::int32_t maximumScreenDepth = 32;
 
-		bool fullscreenToggle;  // +0x38
-		std::byte padding39[3]; // +0x39
+		bool fullscreenToggle = true;
+		std::byte padding39[3]{ };
 
-		TApplicationCallback fullscreenToggledCallback;     // +0x3C
-		TApplicationCallback applicationActivationCallback; // +0x40
-		TWindowMessageCallback windowMessageCallback;       // +0x44
+		TApplicationCallback fullscreenToggledCallback = nullptr;
+		TApplicationCallback applicationActivationCallback = nullptr;
+		TWindowMessageCallback windowMessageCallback = nullptr;
 	};
 
+#ifdef _WIN32
 	static_assert(sizeof(SApplicationControl) == (sizeof(void*) == 8 ? 96 : 72), "Unexpected native application control layout");
+#endif
 
 	struct SDisplayMode
 	{
@@ -85,10 +95,10 @@ namespace NXSys2DApp
 		bool ToggleFullscreen();
 
 		// Original function: FUN_00478ce0
-		void FlipToGDISurface();
+		void ReleaseCursorForDialog();
 
 		// Original function: FUN_00478ced
-		HWND GetWindowHandle() const;
+		TWindowHandle GetWindowHandle() const;
 		CDisplay* GetDisplay() const;
 
 		bool IsMouseCaptureAllowed() const
@@ -102,6 +112,10 @@ namespace NXSys2DApp
 
 		// Original function: FUN_00478d08
 		bool IsApplicationActive() const;
+		bool IsVirtualKeyPressed(std::uint32_t key) const;
+
+		// Copy complete UTF-8 characters, reserving one byte for the terminator.
+		static bool CopyClipboardText(char* destination, std::size_t capacity);
 
 		// Original function: FUN_00478d16
 		int GetDisplayWidth() const;
@@ -152,10 +166,16 @@ namespace NXSys2DApp
 		// Original function: FUN_00479a54
 		void UpdateDisplay();
 
+#ifdef _WIN32
 		// Original function: FUN_00479a61
 		LRESULT HandleWindowMessage(HWND windowHandle, UINT message, WPARAM wParam, LPARAM lParam);
 
-		HINSTANCE GetInstance() const;
+		HINSTANCE GetInstance() const
+		{
+
+			return instance;
+		}
+#endif
 
 		// Original function: FUN_004799d8
 		bool DoMessages();
@@ -165,19 +185,33 @@ namespace NXSys2DApp
 
 	  private:
 		// Original function: FUN_00478d8a
-		void l_GetDesktopDisplayMode();
+		static SDisplayMode QueryDesktopMode();
+		void CollectDisplayModes();
+		void AddDisplayMode(std::uint32_t width, std::uint32_t height);
+
+		bool InitializePlatform();
+		void ShutdownPlatform();
+		void ResetPlatformInput();
+		void RequestClose();
 
 		// Original function: FUN_00478ddf
 		void l_GetFullscreenDisplayModes();
 
-		bool mOwnsSystemManager;           // +0x48
-		std::byte mPadding49[3];           // +0x49
-		CWindow* mWindow;                  // +0x4C
-		UINT mMouseWheelMessage;           // +0x50
-		DWORD mDirectXVersion;             // +0x54
-		DWORD mDirectXPlatform;            // +0x58
-		SDisplayModeData mDisplayModeData; // +0x5C
+		bool mOwnsSystemManager = false; // +0x48
+		bool mPlatformReady = false;     // +0x49
+		std::byte mPadding4A[2]{ };      // +0x4A
+		CWindow* mWindow = nullptr;      // +0x4C
+#ifdef _WIN32
+		UINT mMouseWheelMessage = 0; // +0x50
+		DWORD mDirectXVersion = 0;   // +0x54
+		DWORD mDirectXPlatform = 0;  // +0x58
+#else
+		NRemaster::Platform::CSDLKeyboard mKeyboard;
+#endif
+		SDisplayModeData mDisplayModeData{ }; // +0x5C
 	};
 
+#ifdef _WIN32
 	static_assert(sizeof(CApplication) == (sizeof(void*) == 8 ? 1104 : 1068), "Unexpected native application layout");
+#endif
 }

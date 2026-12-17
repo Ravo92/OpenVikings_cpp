@@ -12,9 +12,9 @@
 namespace NMasterControlProgram
 {
 	// Original function: FUN_004017a7
-	void CMasterControlProgram::DisplayResolution_SetDirectly(std::int32_t width, std::int32_t height, std::uint32_t depth, bool updateStoredResolution, bool saveOptions, bool applicationFlag)
+	void CMasterControlProgram::DisplayResolution_SetDirectly(std::int32_t width, std::int32_t height, std::uint32_t depth, bool updateStoredResolution, bool saveOptions, bool skipValidation)
 	{
-		// Remaster: old saved/intro depth settings no longer select a 16-bit render mode.
+		// Saved options and movie requests can still specify 16-bit color.
 		depth = 32;
 
 		if (updateStoredResolution)
@@ -24,79 +24,41 @@ namespace NMasterControlProgram
 			mDisplayDepth = static_cast<std::int32_t>(depth);
 		}
 
-		const int currentWidth = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayWidth();
+		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
 
-		if (currentWidth == width)
+		if (app->GetDisplayWidth() == width && app->GetDisplayHeight() == height && app->GetDisplayDepth() == static_cast<int>(depth))
 		{
-			const int currentHeight = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayHeight();
 
-			if (currentHeight == height)
+			return;
+		}
+
+		const auto resizeDesktop = [&](auto& gui)
+		{
+			// Reopening the desktop replaces both the world element and its display.
+			const auto worldDisplay = [&gui]
 			{
-				const std::uint32_t currentDepth = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayDepth();
 
-				if (currentDepth == depth)
-				{
+				return NC2Lifetime::Read<void*>(gui.GetDesktop(), NC2Layout::WorldGuiElementOffset::Display);
+			};
+			std::uint32_t center = 0;
+			NC2E2::DE_Misc_GetDisplayedCenterMapPosition(worldDisplay(), &center);
+			gui.Desktop_Close();
+			app->SetDisplayMode(width, height, depth, skipValidation);
+			gui.Desktop_Open(app->GetDisplayWidth(), app->GetDisplayHeight(), app->GetDisplayDepth());
+			NC2E2::DE_SetWantedPositionToMapPoint(worldDisplay(), &center);
+		};
 
-					return;
-				}
-			}
-		}
-
-		if (mProgramState == 11 || mProgramState == 12)
+		if (mProgramState == TProgramState::Game || mProgramState == TProgramState::GameAlternate)
 		{
-			std::uint32_t displayedMapPosition = 0;
-
-			auto* inGameGuiManager = NInGameGuiManager::CInGameGuiManager::sTheObjectPtr;
-			auto* inGameWorldElement = inGameGuiManager->GetDesktop();
-			void* inGameDisplay = NC2Lifetime::Read<void*>(inGameWorldElement, NC2Layout::WorldGuiElementOffset::Display);
-
-			NC2E2::DE_Misc_GetDisplayedCenterMapPosition(inGameDisplay, &displayedMapPosition);
-			inGameGuiManager->Desktop_Close();
-
-			NXSys2DApp::CApplication::sTheObjectPtr->SetDisplayMode(width, height, depth, applicationFlag);
-
-			const int actualWidth = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayWidth();
-			const int actualHeight = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayHeight();
-			const std::uint32_t actualDepth = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayDepth();
-
-			inGameGuiManager->Desktop_Open(actualWidth, actualHeight, actualDepth);
-
-			inGameWorldElement = inGameGuiManager->GetDesktop();
-			inGameDisplay = NC2Lifetime::Read<void*>(inGameWorldElement, NC2Layout::WorldGuiElementOffset::Display);
-
-			NC2E2::DE_SetWantedPositionToMapPoint(inGameDisplay, &displayedMapPosition);
+			resizeDesktop(*NInGameGuiManager::CInGameGuiManager::sTheObjectPtr);
 		}
-		else if (mProgramState == static_cast<std::int32_t>(TProgramState::MainMenu))
+		else if (mProgramState == TProgramState::MainMenu)
 		{
-			std::uint32_t displayedMapPosition = 0;
-
-			auto* mainMenuGuiManager = NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr;
-
-			void* mainMenuDisplay = NC2Lifetime::Read<void*>(mainMenuGuiManager->worldDisplayElement, NC2Layout::WorldGuiElementOffset::Display);
-
-			NC2E2::DE_Misc_GetDisplayedCenterMapPosition(mainMenuDisplay, &displayedMapPosition);
-
-			NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr->Desktop_Close();
-
-			NXSys2DApp::CApplication::sTheObjectPtr->SetDisplayMode(width, height, depth, applicationFlag);
-
-			const int actualWidth = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayWidth();
-
-			const int actualHeight = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayHeight();
-
-			const std::uint32_t actualDepth = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayDepth();
-
-			NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr->Desktop_Open(actualWidth, actualHeight, actualDepth);
-
-			mainMenuGuiManager = NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr;
-
-			mainMenuDisplay = NC2Lifetime::Read<void*>(mainMenuGuiManager->worldDisplayElement, NC2Layout::WorldGuiElementOffset::Display);
-
-			NC2E2::DE_SetWantedPositionToMapPoint(mainMenuDisplay, &displayedMapPosition);
+			resizeDesktop(*NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr);
 		}
 		else
 		{
-			NXSys2DApp::CApplication::sTheObjectPtr->SetDisplayMode(width, height, depth, applicationFlag);
+			app->SetDisplayMode(width, height, depth, skipValidation);
 		}
 
 		if (saveOptions)

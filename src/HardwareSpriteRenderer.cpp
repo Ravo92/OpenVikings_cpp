@@ -1074,7 +1074,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 			if (bytes > TileCacheLimit)
 				return nullptr;
 
-			const bool indexed = Read<UINT>(source, BitmapOffset::Depth) == 0;
+			const bool indexed = source->GetDepth() == 0;
 			const auto* table = indexed ? source->GetTrueColorTablePtr() : nullptr;
 
 			if (indexed && table == nullptr)
@@ -1295,7 +1295,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		static void ReplayDarken(CBitmap* bitmap, const SCommand& command)
 		{
 			const auto& rectangle = command.clipped;
-			const auto pixelBytes = Read<UINT>(bitmap, BitmapOffset::BytesPerPixel);
+			const auto pixelBytes = bitmap->GetBytesPerPixel();
 
 			for (int y = 0; y < rectangle.height; ++y)
 			{
@@ -1401,7 +1401,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 						BobManager_PrintBob_UsingTransparency(command.manager, command.id, bitmap, command.factor, command.x, command.y, palette);
 						break;
 					case ESpriteMode::SolidFill:
-						if (Read<UINT>(bitmap, BitmapOffset::Depth) == 1)
+						if (bitmap->GetDepth() == 1)
 						{
 							bitmap->Draw_Box(command.placed, static_cast<std::uint16_t>(command.factor));
 						}
@@ -2238,7 +2238,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 		mState->bitmap = bitmap;
 		mState->drawTarget = target;
-		mState->restrictedTarget = Read<UINT>(bitmap, BitmapOffset::Depth) == 1 || NXSys2DApp::IsRemasterHudBitmap(bitmap);
+		mState->restrictedTarget = bitmap->GetDepth() == 1 || NXSys2DApp::IsRemasterHudBitmap(bitmap);
 
 		if (resetTiming && !hud)
 			mState->bitmaps->BeginPass();
@@ -2261,7 +2261,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		if (mState->disabled || !mState->bitmaps->IsUsable() || bitmap != mState->bitmap || manager == nullptr || (needsPalette && palette == nullptr) || (drawArea && effectColour == nullptr) || (mode == ESpriteMode::Transparency && factor > 256))
 			return false;
 
-		const bool hud = mState->restrictedTarget && Read<UINT>(bitmap, BitmapOffset::Depth) == 2;
+		const bool hud = mState->restrictedTarget && bitmap->GetDepth() == 2;
 		const bool hudMode = mode == ESpriteMode::Normal || mode == ESpriteMode::DoubleByteNormal || mode == ESpriteMode::Shade || mode == ESpriteMode::Alpha || mode == ESpriteMode::ShadedAlpha || mode == ESpriteMode::Transparency || mode == ESpriteMode::TimeMask || mode == ESpriteMode::Shadow || mode == ESpriteMode::ShadowTimeMask || colouredGlyph;
 
 		if (mState->restrictedTarget && !drawArea && (!hud || !hudMode))
@@ -2511,7 +2511,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		if (clipped.width <= 0 || clipped.height <= 0)
 			return true;
 
-		const auto depth = Read<UINT>(bitmap, BitmapOffset::Depth);
+		const auto depth = bitmap->GetDepth();
 
 		if (depth == 1 && g16BitPixelConverter == nullptr)
 			return true;
@@ -2540,9 +2540,9 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 	bool CSpriteRenderer::SubmitFill(CBitmap* bitmap, const SRectangle& rectangle, UINT color)
 	{
-		const auto depth = Read<UINT>(bitmap, BitmapOffset::Depth);
+		const auto depth = bitmap->GetDepth();
 
-		if (mState->disabled || !mState->bitmaps->IsUsable() || bitmap != mState->bitmap || (depth != 1 && depth != 2) || Read<const void*>(bitmap, BitmapOffset::RawMemory) == nullptr)
+		if (mState->disabled || !mState->bitmaps->IsUsable() || bitmap != mState->bitmap || (depth != 1 && depth != 2) || bitmap->GetStorageAddress() == nullptr)
 			return false;
 
 		// Leave extreme original wraparound cases to the unchanged CPU implementation.
@@ -2924,7 +2924,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		}
 
 		++mState->shadeFallbackSamples;
-		const auto depth = Read<UINT>(bitmap, BitmapOffset::Depth);
+		const auto depth = bitmap->GetDepth();
 		const auto* bounds = static_cast<const SRectangle*>(BobManager_GetBobAreaRectanglePtr(manager, id));
 		const SRectangle missing(0, 0, 0, 0);
 		const auto& bob = bounds != nullptr ? *bounds : missing;
@@ -2932,7 +2932,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		const char* reason = depth != 2 ? "depth" : palette == nullptr                                ? "palette"
 		                                        : !mState->bitmaps->ResolveDrawTarget(bitmap, target) ? "target"
 		                                                                                              : "image_or_submission";
-		Logging::Event(Logging::ECategory::Renderer, "sprite_shade_cpu", "revision=36 reason=%s id=%u type=%u depth=%u brightness=%u x=%d y=%d bob=%d,%d,%d,%d target=%dx%d active_target=%u same_root=%u", reason, id, BobManager_GetBobType(manager, id), depth, factor, x, y, bob.x, bob.y, bob.width, bob.height, bitmap->GetRectangle().width, bitmap->GetRectangle().height, bitmap == mState->bitmap, Root(bitmap) == mState->drawTarget.root);
+		Logging::Event(Logging::ECategory::Renderer, "sprite_shade_cpu", "revision=36 reason=%s id=%u type=%u depth=%d brightness=%u x=%d y=%d bob=%d,%d,%d,%d target=%dx%d active_target=%u same_root=%u", reason, id, BobManager_GetBobType(manager, id), depth, factor, x, y, bob.x, bob.y, bob.width, bob.height, bitmap->GetRectangle().width, bitmap->GetRectangle().height, bitmap == mState->bitmap, Root(bitmap) == mState->drawTarget.root);
 	}
 
 	static CSpriteRenderer* EffectRenderer()
@@ -2962,7 +2962,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 		auto* renderer = EffectRenderer();
 
-		if (Read<UINT>(bitmap, BitmapOffset::Depth) != 2)
+		if (bitmap->GetDepth() != 2)
 		{
 			if (renderer != nullptr && mode == ESpriteMode::Shade)
 				renderer->LogShadeFallback(manager, id, bitmap, x, y, palette, factor);
@@ -2987,7 +2987,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 	bool SubmitHardwareColouredGlyph(const void* manager, UINT id, CBitmap* bitmap, int x, int y, const SColorRGB* colour)
 	{
-		if (gReplayingSprites || gActiveSprites == nullptr || colour == nullptr || Read<UINT>(bitmap, BitmapOffset::Depth) != 2)
+		if (gReplayingSprites || gActiveSprites == nullptr || colour == nullptr || bitmap->GetDepth() != 2)
 			return false;
 
 		return gActiveSprites->Submit(manager, id, bitmap, x, y, nullptr, ESpriteMode::ColouredGlyph, colour->GetGolorsAsLong());
@@ -2995,7 +2995,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 	bool SubmitHardwareUnicodeText(CBitmap* bitmap, const SRectangle& placed, const UINT* pixels, const SColorRGB& colour)
 	{
-		if (gReplayingSprites || Read<UINT>(bitmap, BitmapOffset::Depth) != 2 || !IsHardwareRendererSelected())
+		if (gReplayingSprites || bitmap->GetDepth() != 2 || !IsHardwareRendererSelected())
 			return false;
 
 		auto* renderer = EffectRenderer();
@@ -3018,7 +3018,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 
 		// Windows 0049CE57 and 0049C8CE skip indexed destinations without writing pixels.
 
-		if (Read<UINT>(bitmap, BitmapOffset::Depth) == 0)
+		if (bitmap->GetDepth() == 0)
 			return true;
 
 		auto* renderer = EffectRenderer();
@@ -3031,7 +3031,7 @@ void CSColumns(uint3 id : SV_DispatchThreadID) {
 		if (gReplayingSprites || (gActiveSprites == nullptr && !IsHardwareRendererSelected()))
 			return false;
 
-		if (Read<UINT>(bitmap, BitmapOffset::Depth) == 0)
+		if (bitmap->GetDepth() == 0)
 			return true;
 
 		auto* renderer = EffectRenderer();

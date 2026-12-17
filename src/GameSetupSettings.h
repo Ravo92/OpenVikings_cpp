@@ -37,7 +37,6 @@ namespace NRemaster::GameSetup
 	const char* DifficultyName(std::uint32_t difficulty);
 	bool HasTutorialMaps();
 	bool IsSkirmishMap(const NC2Logic::SCleanMapInfoData& map);
-	std::uint32_t Row(std::uint32_t slot);
 	bool Playable(std::uint32_t tribe);
 	bool Customizable(const NC2MainMenuGuiManager::CGuiManager& gui, std::uint32_t slot);
 	std::uint32_t Allowed(const NC2MainMenuGuiManager::CGuiManager& gui, std::uint32_t slot);

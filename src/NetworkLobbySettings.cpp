@@ -1,8 +1,6 @@
 #include "NetworkLobbySettings.h"
 #include "GameSetupSettings.h"
 #include "GameSetupStartup.h"
-#include "C2LifetimeAccess.h"
-#include "C2ObjectLayout.h"
 #include "MainMenuGuiManager.h"
 #include "NetworkShutdown.h"
 #include <algorithm>
@@ -10,7 +8,6 @@
 
 namespace NNetwork::Lobby
 {
-	using namespace NC2Lifetime;
 	using NC2MainMenuGuiManager::CGuiManager;
 	using namespace NRemaster::GameSetup;
 
@@ -26,8 +23,8 @@ namespace NNetwork::Lobby
 
 		if (kind == 1)
 		{
-			if (Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::SelectedPlayerId) == 0)
-				Write(&gui, NC2Layout::MainMenuManagerOffset::SelectedPlayerId, Network_GetLocalPlayerId());
+			if (gui.networkPlayers.selectedPlayerId == 0)
+				gui.networkPlayers.selectedPlayerId = Network_GetLocalPlayerId();
 
 			SetSelectedTribe(slot, 0);
 			gui.Network_AssignSelectedPlayer(slot);
@@ -35,11 +32,11 @@ namespace NNetwork::Lobby
 			return;
 		}
 
-		if (kind == 2 && Read<std::uint32_t>(&gui, Row(slot) + 4) == 0 && Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::LobbySavegameId) == 0)
-			Write(&gui, Row(slot) + 12, Read<std::uint8_t>(&gui, NC2Layout::MainMenuManagerOffset::FixedPlayerColors) != 0 ? (std::min)(slot, 9u) : gui.Network_FindNextPlayerColor(UINT32_MAX));
+		if (kind == 2 && gui.lobbyData.players[slot].type == 0 && gui.lobbyData.savegameId == 0)
+			gui.lobbyData.players[slot].color = gui.lobbyData.fixedPlayerColors != 0 ? (std::min)(slot, 9u) : gui.Network_FindNextPlayerColor(UINT32_MAX);
 
-		Write(&gui, Row(slot), std::uint32_t{ 0 });
-		Write(&gui, Row(slot) + 4, kind);
+		gui.lobbyData.players[slot].networkPlayerId = std::uint32_t{ 0 };
+		gui.lobbyData.players[slot].type = kind;
 
 		if (kind == 0)
 			SetSelectedTribe(slot, 0);
@@ -50,18 +47,18 @@ namespace NNetwork::Lobby
 
 	void AutoAssignPlayers(CGuiManager& gui)
 	{
-		if (!Network_IsHost() || Read<std::uint32_t>(gui.lobbyData, 0) == 0)
+		if (!Network_IsHost() || gui.lobbyData.mode == 0)
 		{
 
 			return;
 		}
 
-		const auto oldSelection = Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::SelectedPlayerId);
-		const auto count = (std::min)(10u, Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::PlayerCount));
+		const auto oldSelection = gui.networkPlayers.selectedPlayerId;
+		const auto count = (std::min)(10u, gui.networkPlayers.count);
 
 		for (std::uint32_t index = 0; index < count; ++index)
 		{
-			const auto id = Read<std::uint32_t>(&gui, NC2Layout::MainMenuManagerOffset::FirstPlayerId + index * NC2Layout::RecordSize::MenuNetworkPlayerUnsigned);
+			const auto id = gui.networkPlayers.rows[index].networkPlayerId;
 
 			if (id == 0)
 				continue;
@@ -70,7 +67,7 @@ namespace NNetwork::Lobby
 
 			for (std::uint32_t slot = 0; slot < 20; ++slot)
 			{
-				if (Read<std::uint32_t>(&gui, Row(slot)) == id)
+				if (gui.lobbyData.players[slot].networkPlayerId == id)
 					assigned = true;
 			}
 
@@ -81,10 +78,10 @@ namespace NNetwork::Lobby
 			{
 				for (std::uint32_t slot = 0; slot < 20; ++slot)
 				{
-					if ((Allowed(gui, slot) & 2) == 0 || Read<std::uint32_t>(&gui, Row(slot)) != 0 || (pass == 0 && Read<std::uint32_t>(&gui, Row(slot) + 4) == 2))
+					if ((Allowed(gui, slot) & 2) == 0 || gui.lobbyData.players[slot].networkPlayerId != 0 || (pass == 0 && gui.lobbyData.players[slot].type == 2))
 						continue;
 
-					Write(&gui, NC2Layout::MainMenuManagerOffset::SelectedPlayerId, id);
+					gui.networkPlayers.selectedPlayerId = id;
 					SetSelectedTribe(slot, 0);
 					gui.Network_AssignSelectedPlayer(slot);
 					assigned = true;
@@ -93,7 +90,7 @@ namespace NNetwork::Lobby
 			}
 		}
 
-		Write(&gui, NC2Layout::MainMenuManagerOffset::SelectedPlayerId, oldSelection != 0 && gui.Network_GetPlayerListIndex(oldSelection) != UINT32_MAX ? oldSelection : Network_GetLocalPlayerId());
+		gui.networkPlayers.selectedPlayerId = oldSelection != 0 && gui.Network_GetPlayerListIndex(oldSelection) != UINT32_MAX ? oldSelection : Network_GetLocalPlayerId();
 		gui.Screen_UpdateGui();
 	}
 
@@ -102,13 +99,13 @@ namespace NNetwork::Lobby
 		Message message{ };
 		message[0] = 1;
 		message[1] = start ? 1u : 0u;
-		std::memcpy(reinterpret_cast<std::byte*>(message.data()) + 8, gui.lobbyData, sizeof(gui.lobbyData));
+		std::memcpy(message.data() + 2, &gui.lobbyData, sizeof(gui.lobbyData));
 		message[90] = ExtensionMagic;
 
 		for (std::uint32_t slot = 0; slot < 20; ++slot)
 		{
 			message[91 + slot] = GetChoices().mapTribes[slot];
-			message[111 + slot] = Customizable(gui, slot) && Read<std::uint32_t>(&gui, Row(slot) + 4) == 2 ? GetChoices().tribes[slot] : 0;
+			message[111 + slot] = Customizable(gui, slot) && gui.lobbyData.players[slot].type == 2 ? GetChoices().tribes[slot] : 0;
 		}
 
 		return message;
@@ -136,7 +133,7 @@ namespace NNetwork::Lobby
 
 		if (!Network_IsHost())
 		{
-			std::memcpy(gui.lobbyData, message.data() + 2, sizeof(gui.lobbyData));
+			std::memcpy(&gui.lobbyData, message.data() + 2, sizeof(gui.lobbyData));
 
 			for (std::uint32_t slot = 0; slot < 20; ++slot)
 			{

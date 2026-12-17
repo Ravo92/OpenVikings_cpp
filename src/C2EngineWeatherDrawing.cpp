@@ -1,17 +1,14 @@
-#include "HardwareSpriteRenderer.h"
 #include "C2EngineDisplayAccess.h"
 #include "C2EngineLifetimeAccess.h"
 #include "C2EngineWeatherDrawing.h"
 #include "C2LifetimeAccess.h"
 #include "C2ObjectLayout.h"
-#include "C2RuntimeConstants.h"
 #include "XBitmap.h"
 #include "XCrtFileAccess.h"
-#include "XNumericConstants.h"
 #include "XRandom.h"
 
+#include "platform/Clock.h"
 #include <algorithm>
-#include <windows.h>
 
 namespace NC2E2
 {
@@ -25,7 +22,7 @@ namespace NC2E2
 			std::int32_t horizontal;
 		};
 
-		// Complete original arrays 004F4458..004F4597; Mac supplies only their names.
+		// Original particle velocities at 004F4458..004F4597.
 		constexpr SWeatherSpeed sRainSpeedArray[] = { { 20, 50 }, { 19, 51 }, { 15, 55 }, { 16, 60 }, { 22, 45 }, { 25, 57 }, { 18, 64 }, { 16, 47 }, { 18, 52 }, { 16, 59 } };
 		constexpr SWeatherSpeed sSnowSpeedArray[] = { { 20, 50 }, { 19, 51 }, { 15, 55 }, { 16, 60 }, { 22, 45 }, { 25, 57 }, { 18, 64 }, { 16, 47 }, { 18, 52 }, { 16, 59 } };
 		constexpr SWeatherSpeed sSandSpeedArray[] = { { 90, 2 }, { 99, 3 }, { 95, 5 }, { 96, 7 }, { 82, 5 }, { 85, 6 }, { 88, 4 }, { 86, 7 }, { 88, 2 }, { 86, 9 }, { -90, 2 }, { -99, 3 }, { -95, 5 }, { -96, 7 }, { -82, 5 }, { -85, 6 }, { -88, 4 }, { -86, 7 }, { -88, 2 }, { -86, 9 } };
@@ -66,8 +63,7 @@ namespace NC2E2
 			return Signed(origin * scale) / 10;
 		}
 
-		// Remaster: apply the original channel additions/divisor directly to BGRX,
-		// retaining 8-bit precision without format-specific lookup allocations.
+		// Apply the original brightness adjustment to BGRX and preserve the high byte.
 		std::uint32_t Weather_AdjustColor(std::uint32_t pixel, std::uint32_t redAdd, std::uint32_t greenAdd, std::uint32_t blueAdd, std::uint32_t divisor)
 		{
 			const auto red = (std::min)((((pixel >> 16) & 255u) + redAdd) / divisor, 255u);
@@ -84,16 +80,20 @@ namespace NC2E2
 		}
 	}
 
-	// Original function: FUN_0047d37b; remaster writes 32-bit BGRX pixels.
+	// Original function: FUN_0047d37b.
 	void Display_l_DE_SpecialOverlay_Rain_Draw(void* display)
 	{
 		if (Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::RainEnabled) == 0)
 			return;
-		// The two original SColorRGB temporaries have no observable side effects.
-		void* bitmap = Read<void*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
-		const auto width = Read<std::int32_t>(bitmap, NXBasics::BitmapOffset::Width);
-		const auto height = Read<std::int32_t>(bitmap, NXBasics::BitmapOffset::Height);
-		const auto stride = Read<std::uint32_t>(bitmap, NXBasics::BitmapOffset::RowPixelCount);
+
+		auto* bitmap = Read<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
+
+		if (!bitmap || bitmap->GetDepth() != 2)
+			return;
+
+		const auto width = bitmap->GetRectangle().width;
+		const auto height = bitmap->GetRectangle().height;
+		const auto stride = bitmap->GetRowPixelCount();
 		const auto point = Weather_GetMapPoint(display);
 		const auto ignoreDark = ((Read<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags) >> 2) & 1u) != 0;
 		const auto playerId = Read<std::int32_t>(display, NC2Layout::EngineDisplayOffset::PlayerId);
@@ -105,19 +105,17 @@ namespace NC2E2
 			return;
 
 		NXBasics::CRandom random(2);
-		const auto time = Signed(timeGetTime() * 2u);
+		const auto time = Signed(NRemaster::Platform::Milliseconds() * 2u);
 		const auto originY = Weather_GetOrigin(display, NC2Layout::EngineDisplayOffset::WorldPixelY, NC2Layout::EngineDisplayOffset::BufferHeight, 10);
 		const auto originX = Weather_GetOrigin(display, NC2Layout::EngineDisplayOffset::WorldPixelX, NC2Layout::EngineDisplayOffset::BufferWidth, 10);
 
-		if (Read<std::uint32_t>(bitmap, NXBasics::BitmapOffset::Depth) != 2)
+		auto* pixels = static_cast<std::uint32_t*>(bitmap->GetUnclippedPixelPtr(0, 0));
+
+		if (!pixels)
 		{
 
 			return;
 		}
-
-		NRemaster::Rendering::FlushHardwareSprites(static_cast<const NXBasics::CBitmap*>(bitmap), __FUNCTION__);
-
-		auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 
 		for (std::int32_t remaining = count; remaining > 0; --remaining)
 		{
@@ -138,16 +136,20 @@ namespace NC2E2
 		}
 	}
 
-	// Original function: FUN_0047d64a; remaster writes 32-bit BGRX pixels.
+	// Original function: FUN_0047d64a.
 	void Display_l_DE_SpecialOverlay_Snow_Draw(void* display)
 	{
 		if (Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::SnowEnabled) == 0)
 			return;
 
-		void* bitmap = Read<void*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
-		const auto width = Read<std::int32_t>(bitmap, NXBasics::BitmapOffset::Width);
-		const auto height = Read<std::int32_t>(bitmap, NXBasics::BitmapOffset::Height);
-		const auto stride = Read<std::uint32_t>(bitmap, NXBasics::BitmapOffset::RowPixelCount);
+		auto* bitmap = Read<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
+
+		if (!bitmap || bitmap->GetDepth() != 2)
+			return;
+
+		const auto width = bitmap->GetRectangle().width;
+		const auto height = bitmap->GetRectangle().height;
+		const auto stride = bitmap->GetRowPixelCount();
 		const auto point = Weather_GetMapPoint(display);
 		const auto ignoreDark = ((Read<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags) >> 2) & 1u) != 0;
 		const auto playerId = Read<std::int32_t>(display, NC2Layout::EngineDisplayOffset::PlayerId);
@@ -159,19 +161,17 @@ namespace NC2E2
 			return;
 
 		NXBasics::CRandom random(1);
-		const auto time = Signed(timeGetTime());
+		const auto time = Signed(NRemaster::Platform::Milliseconds());
 		const auto originY = Weather_GetOrigin(display, NC2Layout::EngineDisplayOffset::WorldPixelY, NC2Layout::EngineDisplayOffset::BufferHeight, 9);
 		const auto originX = Weather_GetOrigin(display, NC2Layout::EngineDisplayOffset::WorldPixelX, NC2Layout::EngineDisplayOffset::BufferWidth, 9);
 
-		if (Read<std::uint32_t>(bitmap, NXBasics::BitmapOffset::Depth) != 2)
+		auto* pixels = static_cast<std::uint32_t*>(bitmap->GetUnclippedPixelPtr(0, 0));
+
+		if (!pixels)
 		{
 
 			return;
 		}
-
-		NRemaster::Rendering::FlushHardwareSprites(static_cast<const NXBasics::CBitmap*>(bitmap), __FUNCTION__);
-
-		auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 
 		for (std::int32_t index = 0; index < count; ++index)
 		{
@@ -186,7 +186,6 @@ namespace NC2E2
 				continue;
 
 			auto* pixel = pixels + static_cast<std::uint32_t>(y) * stride + static_cast<std::uint32_t>(x);
-			// The old 0x7FFF center was format-dependent; BGRX uses opaque white.
 			*pixel = (*pixel & 0xFF000000u) | 0x00FFFFFFu;
 
 			if ((index & 1) != 0)
@@ -199,16 +198,20 @@ namespace NC2E2
 		}
 	}
 
-	// Original function: FUN_0047d918; remaster writes 32-bit BGRX pixels.
+	// Original function: FUN_0047d918.
 	void Display_l_DE_SpecialOverlay_Sand_Draw(void* display)
 	{
 		if (Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::SandEnabled) == 0)
 			return;
 
-		void* bitmap = Read<void*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
-		const auto width = Read<std::int32_t>(bitmap, NXBasics::BitmapOffset::Width);
-		const auto height = Read<std::int32_t>(bitmap, NXBasics::BitmapOffset::Height);
-		const auto stride = Read<std::uint32_t>(bitmap, NXBasics::BitmapOffset::RowPixelCount);
+		auto* bitmap = Read<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
+
+		if (!bitmap || bitmap->GetDepth() != 2)
+			return;
+
+		const auto width = bitmap->GetRectangle().width;
+		const auto height = bitmap->GetRectangle().height;
+		const auto stride = bitmap->GetRowPixelCount();
 		const auto point = Weather_GetMapPoint(display);
 		const auto ignoreDark = ((Read<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags) >> 2) & 1u) != 0;
 		const auto playerId = Read<std::int32_t>(display, NC2Layout::EngineDisplayOffset::PlayerId);
@@ -220,19 +223,17 @@ namespace NC2E2
 			return;
 
 		NXBasics::CRandom random(1);
-		const auto time = Signed(timeGetTime());
+		const auto time = Signed(NRemaster::Platform::Milliseconds());
 		const auto originY = Weather_GetOrigin(display, NC2Layout::EngineDisplayOffset::WorldPixelY, NC2Layout::EngineDisplayOffset::BufferHeight, 9);
 		const auto originX = Weather_GetOrigin(display, NC2Layout::EngineDisplayOffset::WorldPixelX, NC2Layout::EngineDisplayOffset::BufferWidth, 9);
 
-		if (Read<std::uint32_t>(bitmap, NXBasics::BitmapOffset::Depth) != 2)
+		auto* pixels = static_cast<std::uint32_t*>(bitmap->GetUnclippedPixelPtr(0, 0));
+
+		if (!pixels)
 		{
 
 			return;
 		}
-
-		NRemaster::Rendering::FlushHardwareSprites(static_cast<const NXBasics::CBitmap*>(bitmap), __FUNCTION__);
-
-		auto* pixels = Read<std::uint32_t*>(bitmap, NC2Layout::BitmapStorageOffset::TrueColorMemory);
 
 		for (std::int32_t remaining = count; remaining > 0; --remaining)
 		{

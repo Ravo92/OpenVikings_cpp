@@ -1,5 +1,13 @@
 # OpenVikings Remaster Changelog
 
+## 2026-12-13 · 22:38 CET
+
+Cultures 2 now has an experimental native launcher for x86-64 Linux. It uses the original game data for local single-player play.
+
+- Play campaigns and local Skirmish with a software-rendered world and interface.
+- Switch between a resizable window and fullscreen with F11.
+- Hear sound effects and synthesized DirectMusic scores and watch the original Bink movies.
+
 ## 2026-12-13 · 02:03 CET
 
 OpenVikings now uses Direct3D 11 hardware rendering by default.

@@ -1,10 +1,9 @@
 #include "XCrtFileAccess.h"
 #include "XMKeyManager.h"
-#include "XNumericConstants.h"
+#include "platform/Clock.h"
 
 #include <cstdint>
 #include <new>
-#include <Windows.h>
 
 namespace NXSysKeyManager
 {
@@ -104,21 +103,9 @@ namespace NXSysKeyManager
 		message->padding02[1] = static_cast<std::byte>((character >> 16) & 255u);
 		message->state = static_cast<std::uint8_t>(state);
 
-		mModifierFlags = 0;
-
-		if ((GetAsyncKeyState(VK_SHIFT) & NXBasics::BitMask::Bit15Signed) != 0)
-		{
-			mModifierFlags |= 1;
-		}
-
-		if ((GetAsyncKeyState(VK_CONTROL) & NXBasics::BitMask::Bit15Signed) != 0)
-		{
-			mModifierFlags |= NXBasics::BitMask::Bit1Signed;
-		}
-
 		message->modifierFlags = mModifierFlags;
 		mEntries.PushBack(message);
-		mLastKeyTime = timeGetTime();
+		mLastKeyTime = NRemaster::Platform::Milliseconds();
 	}
 
 	// Original function: FUN_00479da2
@@ -337,8 +324,6 @@ namespace NXSysKeyManager
 	{
 		mEntries.ClearOwnedEntries();
 		sTheObjectPtr = nullptr;
-
-		// mEntries is destroyed automatically afterward.
 	}
 
 	// Original function: FUN_00479dfa
@@ -348,8 +333,6 @@ namespace NXSysKeyManager
 		{
 			ClearOwnedEntries();
 		}
-
-		// The base destructor runs automatically afterward.
 	}
 
 	// Original function: FUN_00479e24; member-list destruction normally keeps its storage.

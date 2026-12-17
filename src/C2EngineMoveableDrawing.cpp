@@ -36,7 +36,7 @@
 #include <algorithm>
 #include <cstring>
 #include <optional>
-#include <windows.h>
+#include "platform/Clock.h"
 
 namespace NC2E2
 {
@@ -261,7 +261,7 @@ namespace NC2E2
 	// Original function: FUN_0049b30b.
 	std::uint32_t DrawAtom_Tool_GetSelectedBrightness()
 	{
-		const auto time = ::timeGetTime() & 1023u;
+		const auto time = NRemaster::Platform::Milliseconds() & 1023u;
 		const auto value = time >= 512u ? 512u - (time & 511u) : time;
 
 		return static_cast<std::uint32_t>(256 + NXBasics::Runtime_TimeSigned32(value - 256u) / 2);
@@ -387,7 +387,7 @@ namespace NC2E2
 		std::uint32_t value = graphic->loopAnimation != 0 ? phase + NC2Logic::gGameTime.tick : 0;
 
 		if (graphic->loopAnimation != 0 && gE2ParticelGeneratorStorage.useRealTimeAnimationClock != 0)
-			value = ::timeGetTime() / 83u + phase;
+			value = NRemaster::Platform::Milliseconds() / 83u + phase;
 
 		const auto* ids = Read<const std::uint32_t*>(frames, NC2Layout::StaticLandscapeFramesOffset::Frames);
 		output->AddBob(graphic->bobManagers[0], ids[value % Read<std::uint32_t>(frames, NC2Layout::StaticLandscapeFramesOffset::Count)], 0, 0);

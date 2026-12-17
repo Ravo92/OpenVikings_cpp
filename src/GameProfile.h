@@ -2,7 +2,6 @@
 
 #include <cstdint>
 
-// Remaster selection; original object layouts and saved data remain unchanged.
 namespace NRemaster
 {
 	enum class EGameVariant
@@ -30,16 +29,16 @@ namespace NRemaster
 
 	inline unsigned int GetFirstAnimalTribe()
 	{
-		// The native 34-entry animal table starts at tribe 7 in Cultures 2, 8 later.
-		// Die Saga keeps the same 8..41 range as EightWonders.
+		// Each edition has 34 animal entries. Cultures 2 starts one tribe earlier.
 
 		return gGameVariant == EGameVariant::Cultures2 ? 7u : 8u;
 	}
 
-	inline const char* GetMusicDirectorySuffix()
+	inline const char* GetRelativeMusicDirectory()
 	{
+		// DirectMusic expects a directory with a trailing separator.
 
-		return gGameVariant == EGameVariant::Cultures2 ? "\\datax\\dm\\" : "\\datax\\dm2\\";
+		return gGameVariant == EGameVariant::Cultures2 ? "datax/dm/" : "datax/dm2/";
 	}
 
 	inline const char* GetFmvFileExtension()
@@ -50,12 +49,12 @@ namespace NRemaster
 
 	inline unsigned int GetGuiStringTableCount()
 	{
-		// Cultures2.exe 004CCD66 loads eleven tables; Odin/Wonders add two later.
-		// Die Saga appends a fourteenth table for its own campaign strings
-		// (Game.exe 004E1521 loops while the index is below 14).
+		if (gGameVariant == EGameVariant::Cultures2)
+			return 11;
 
-		return gGameVariant == EGameVariant::Cultures2 ? 11u : gGameVariant == EGameVariant::DieSaga ? 14u
-		                                                                                             : 13u;
+		// Die Saga adds a fourteenth table for its campaign strings.
+
+		return gGameVariant == EGameVariant::DieSaga ? 14u : 13u;
 	}
 
 	inline const wchar_t* GetGameWindowTitle()

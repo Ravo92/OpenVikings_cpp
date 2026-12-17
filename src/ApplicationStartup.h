@@ -1,14 +1,17 @@
+#pragma once
+
 #include "C2ObjectLayout.h"
 #include "C2RuntimeConstants.h"
 #include "SwitchIdentifiers.h"
-#pragma once
 #include "C2MapPathfinderSectorSearch.h"
 #include "C2ObjectMemberConstructors.h"
 
 #include "ApplicationGlobals.h"
 #include "C2MapGeometry.h"
 #include "C2MapWalkSectorManager.h"
+#ifdef _WIN32
 #include "NetworkShutdown.h"
+#endif
 #include "XCrtFileAccess.h"
 
 #include <cstring>
@@ -29,18 +32,18 @@ namespace NApplicationStartup
 	};
 
 	// Original range: 004fe000 through 004fe057.
-	// One leading null entry followed by 20 application initializers.
-	// User-authorized cleanup omits the write-only global initializer at 00471615.
 	inline NXBasics::RuntimeVoidCallback gApplicationInitializers[] = {
 		nullptr,
 
-		// Original function: FUN_004058dd
+	// Original function: FUN_004058dd
+#ifdef _WIN32
 		&NNetwork::InitializeGlobalDynamicNetworkData,
+#endif
 
 		// Original function: FUN_00406b1e
 		+[]()
 		{
-		    std::memset(&NC2Logic::gGameControlStartupData, 0, sizeof(NC2Logic::gGameControlStartupData));
+		    NC2Logic::gGameControlStartupData.Reset();
 		},
 
 		// Original function: FUN_00406b5b
@@ -201,5 +204,9 @@ namespace NApplicationStartup
 
 	inline constexpr std::size_t ApplicationInitializerCount = sizeof(gApplicationInitializers) / sizeof(gApplicationInitializers[0]);
 
+#ifdef _WIN32
 	static_assert(ApplicationInitializerCount == 21);
+#else
+	static_assert(ApplicationInitializerCount == 20);
+#endif
 }

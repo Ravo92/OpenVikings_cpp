@@ -1,3 +1,4 @@
+#include "platform/Clock.h"
 #include "C2LifetimeAccess.h"
 #include "C2DataIds.h"
 #include "C2ObjectLayout.h"
@@ -169,12 +170,18 @@ namespace NHyperLinkTextSystem
 			{
 				list->l_Base_RemoveElement(entry);
 
-				if (list != &vars.textFiles)
+				if (list == &vars.fonts)
 				{
-					DeleteStorable(Read<void*>(entry, NC2Layout::HyperlinkResourceOffset::Resource));
-
-					if (list == &vars.bitmaps)
-						DeleteStorable(Read<void*>(entry, NC2Layout::HyperlinkResourceOffset::Palette));
+					delete Read<CFont*>(entry, NC2Layout::HyperlinkResourceOffset::Resource);
+				}
+				else if (list == &vars.bitmaps)
+				{
+					delete Read<CBitmap*>(entry, NC2Layout::HyperlinkResourceOffset::Resource);
+					delete Read<CPalette*>(entry, NC2Layout::HyperlinkResourceOffset::Palette);
+				}
+				else if (list == &vars.palettes)
+				{
+					delete Read<CPalette*>(entry, NC2Layout::HyperlinkResourceOffset::Resource);
 				}
 
 				Runtime_Free(entry);
@@ -744,7 +751,7 @@ namespace NHyperLinkTextSystem
 			}
 			else
 			{
-				auto* original = Read<CPalette*>(source, NC2Layout::BitmapStorageOffset::Palette);
+				auto* original = source->GetPalettePtr();
 				CPalette palette(*original);
 				palette.Modify(SColorModifier(false, 1.5f, 1.5f, 1.5f));
 				source->SetPalettePtr(&palette);
@@ -1119,7 +1126,7 @@ namespace
 
 		if (speed > 0)
 		{
-			const auto elapsed = Runtime_TimeSigned32(::timeGetTime() - Read<std::uint32_t>(element, NC2Layout::HypertextGuiElementOffset::AutoScrollDelay) - Read<std::uint32_t>(element, NC2Layout::HypertextGuiElementOffset::AutoScrollStartTime));
+			const auto elapsed = Runtime_TimeSigned32(NRemaster::Platform::Milliseconds() - Read<std::uint32_t>(element, NC2Layout::HypertextGuiElementOffset::AutoScrollDelay) - Read<std::uint32_t>(element, NC2Layout::HypertextGuiElementOffset::AutoScrollStartTime));
 			const double distance = static_cast<double>(elapsed < 0 ? 0 : elapsed) * speed * static_cast<double>(0.001f);
 			display->SetY(static_cast<std::int32_t>(Runtime_TruncateDoubleToInt64(distance)));
 		}
@@ -1206,7 +1213,7 @@ void __fastcall HyperLinkTextGuiElementBase_SetAutoScrollSpeed(void* element, vo
 
 	if (speed < 0 || speed > 0)
 	{
-		NC2Lifetime::Write(element, NC2Layout::HypertextGuiElementOffset::AutoScrollStartTime, ::timeGetTime());
+		NC2Lifetime::Write(element, NC2Layout::HypertextGuiElementOffset::AutoScrollStartTime, NRemaster::Platform::Milliseconds());
 		NC2Lifetime::Write(element, NC2Layout::HypertextGuiElementOffset::AutoScrollDelay, delay);
 	}
 }

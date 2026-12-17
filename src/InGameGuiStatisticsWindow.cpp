@@ -25,7 +25,7 @@
 
 #include <array>
 #include <cstring>
-#include <Windows.h>
+#include "platform/Clock.h"
 
 namespace NC2InGameGuiMiscWindows
 {
@@ -209,13 +209,13 @@ namespace NC2InGameGuiMiscWindows
 		}
 		else if (command == 0x7EE)
 		{
-			if (Page() == 1 && timeGetTime() > Read<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::JobsListUpdateTick) + 2000u)
+			if (Page() == 1 && NRemaster::Platform::Milliseconds() > Read<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::JobsListUpdateTick) + 2000u)
 				StatisticsWindow_l_GuiButtons_UpdateJobsListBox(window);
 
-			if (Page() == 3 && timeGetTime() > Read<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::HousesListUpdateTick) + 2000u)
+			if (Page() == 3 && NRemaster::Platform::Milliseconds() > Read<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::HousesListUpdateTick) + 2000u)
 				StatisticsWindow_l_GuiButtons_UpdateHousesListBox(window);
 
-			if (Page() == 6 && timeGetTime() > Read<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::GraveyardListUpdateTick) + 2000u)
+			if (Page() == 6 && NRemaster::Platform::Milliseconds() > Read<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::GraveyardListUpdateTick) + 2000u)
 				StatisticsWindow_l_GuiButtons_UpdateGraveyardListBox(window);
 		}
 
@@ -434,7 +434,7 @@ namespace NC2InGameGuiMiscWindows
 		}
 
 		NC2InGameGuiBaseListBox::BaseListBoxElement_ScrollOffset_Set(list, 0, scroll);
-		Write<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::JobsListUpdateTick, timeGetTime());
+		Write<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::JobsListUpdateTick, NRemaster::Platform::Milliseconds());
 	}
 
 	// Original function: FUN_004b2a1d.
@@ -496,7 +496,7 @@ namespace NC2InGameGuiMiscWindows
 
 		NXBasics::Runtime_Free(types);
 		NC2InGameGuiBaseListBox::BaseListBoxElement_ScrollOffset_Set(list, 0, scroll);
-		Write<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::HousesListUpdateTick, timeGetTime());
+		Write<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::HousesListUpdateTick, NRemaster::Platform::Milliseconds());
 	}
 
 	// Original function: FUN_004b2a49.
@@ -529,7 +529,7 @@ namespace NC2InGameGuiMiscWindows
 		}
 
 		NC2InGameGuiBaseListBox::BaseListBoxElement_ScrollOffset_Set(list, 0, scroll);
-		Write<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::GraveyardListUpdateTick, timeGetTime());
+		Write<std::uint32_t>(window, NC2Layout::StatisticsWindowOffset::GraveyardListUpdateTick, NRemaster::Platform::Milliseconds());
 	}
 
 	// Original function: FUN_004b2f89.

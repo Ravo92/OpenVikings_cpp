@@ -289,7 +289,7 @@ namespace NC2MainMenuGuiManager
 		}
 
 		const auto shown = (count < 10u ? count : 10u);
-		Write(this, NC2Layout::MainMenuManagerOffset::PlayerCount, shown);
+		networkPlayers.count = shown;
 
 		for (DWORD index = 0; index < shown; ++index)
 		{
@@ -309,13 +309,13 @@ namespace NC2MainMenuGuiManager
 		{
 			DWORD index = 0;
 
-			for (; index < Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::PlayerCount); ++index)
+			for (; index < networkPlayers.count; ++index)
 			{
 				if (Read<NetworkPlayerId>(this, NC2Layout::MainMenuManagerOffset::FirstPlayerId + index * sizeof(NC2MainMenuGuiManager::SMenuNetworkPlayerStorage)) == selected)
 					break;
 			}
 
-			if (index == Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::PlayerCount))
+			if (index == networkPlayers.count)
 				Write<NetworkPlayerId>(this, NC2Layout::MainMenuManagerOffset::SelectedPlayerId, 0);
 		}
 
@@ -348,7 +348,7 @@ namespace NC2MainMenuGuiManager
 	}
 
 	// Original function: FUN_004d7aa7.
-	void CGuiManager::Network_SendLobbyData()
+	void CGuiManager::Network_BroadcastLobbyData()
 	{
 		if (NRemaster::GameSetup::IsLocal(*this))
 			return;
@@ -505,9 +505,9 @@ namespace NC2MainMenuGuiManager
 	// Original function: FUN_004d7d56.
 	const char* CGuiManager::Network_GetPlayerName(std::uint32_t playerId) const
 	{
-		for (std::uint32_t index = 0; index < Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::PlayerCount); ++index)
+		for (std::uint32_t index = 0; index < networkPlayers.count; ++index)
 		{
-			if (Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::FirstPlayerId + index * sizeof(NC2MainMenuGuiManager::SMenuNetworkPlayerStorage)) == playerId)
+			if (networkPlayers.rows[index].networkPlayerId == playerId)
 				return reinterpret_cast<const char*>(this) + NC2Layout::MainMenuManagerOffset::PlayerRows + index * sizeof(NC2MainMenuGuiManager::SMenuNetworkPlayerStorage);
 		}
 
@@ -542,20 +542,11 @@ namespace NC2MainMenuGuiManager
 		}
 	}
 
-	// Original function: FUN_004d8169; mode is read after the initial clear.
+	// Original function: FUN_004d8169
 	void CGuiManager::Network_ClearLobbyData()
 	{
 		NRemaster::GameSetup::Reset();
-		std::memset(lobbyData, 0, NC2Layout::RecordSize::MenuLobby);
-
-		for (std::uint32_t index = 0; index < 20; ++index)
-		{
-			auto* row = reinterpret_cast<std::byte*>(this) + NC2Layout::MainMenuManagerOffset::LobbyPlayerRows + index * NC2Layout::RecordSize::MenuLobbyPlayerRowUnsigned;
-			Write<std::uint32_t>(row, NC2Layout::MenuLobbyPlayerOffset::NetworkPlayerId, 0);
-			Write<std::uint32_t>(row, NC2Layout::MenuLobbyPlayerOffset::Type, 0);
-			Write<std::uint32_t>(row, NC2Layout::MenuLobbyPlayerOffset::Options, 0);
-			Write(row, NC2Layout::MenuLobbyPlayerOffset::Color, Read<std::uint8_t>(this, NC2Layout::MainMenuManagerOffset::FixedPlayerColors) != 0 ? (index < 9u ? index : 9u) : 0u);
-		}
+		lobbyData = { };
 
 		Screen_UpdateGui();
 		Network_SendLobbyData();
@@ -581,19 +572,19 @@ namespace NC2MainMenuGuiManager
 
 			return false;
 		};
-		const auto mode = Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::LobbyMode);
+		const auto mode = lobbyData.mode;
 
 		if (mode == 0)
 			return reject(0xB5);
 
-		if (mode == 1 && !reinterpret_cast<const NC2Logic::SCleanMapGuid*>(lobbyData + NC2Layout::MenuLobbyOffset::MapGuid)->IsValid())
+		if (mode == 1 && !lobbyData.mapGuid.IsValid())
 			return reject(0xB6);
 
 		std::uint32_t index = 0;
 
 		for (; index < 20; ++index)
 		{
-			if (Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::LobbyPlayerRows + index * NC2Layout::RecordSize::MenuLobbyPlayerRowUnsigned) != 0)
+			if (lobbyData.players[index].networkPlayerId != 0)
 				break;
 		}
 
@@ -602,9 +593,9 @@ namespace NC2MainMenuGuiManager
 
 		for (index = 0; index < 20; ++index)
 		{
-			const auto flags = Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::FirstLobbyPlayerOptions + index * NC2Layout::RecordSize::MenuLobbyPlayerRowUnsigned);
+			const auto flags = lobbyData.players[index].options;
 
-			if (flags != 0 && (flags & 1) == 0 && Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::FirstLobbyPlayerType + index * NC2Layout::RecordSize::MenuLobbyPlayerRowUnsigned) == 0)
+			if (flags != 0 && (flags & 1) == 0 && lobbyData.players[index].type == 0)
 			{
 				if (errorText != nullptr)
 					NXBasics::Runtime_PrintString(errorText, NC2GuiToolsBase::StringTool_GetMainMenuStringPtr(0xB8), index);
@@ -615,7 +606,7 @@ namespace NC2MainMenuGuiManager
 
 		for (index = 0; index < 20; ++index)
 		{
-			if (Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::LobbyPlayerRows + index * NC2Layout::RecordSize::MenuLobbyPlayerRowUnsigned) == NNetwork::Network_GetLocalPlayerId())
+			if (lobbyData.players[index].networkPlayerId == NNetwork::Network_GetLocalPlayerId())
 				return true;
 		}
 
@@ -625,11 +616,11 @@ namespace NC2MainMenuGuiManager
 	// Original function: FUN_004d7d8d.
 	std::uint32_t CGuiManager::Network_GetPlayerListIndex(std::uint32_t playerId) const
 	{
-		const auto count = Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::PlayerCount);
+		const auto count = networkPlayers.count;
 
 		for (std::uint32_t index = 0; index < count; ++index)
 		{
-			if (Read<std::uint32_t>(this, NC2Layout::MainMenuManagerOffset::FirstPlayerId + index * sizeof(NC2MainMenuGuiManager::SMenuNetworkPlayerStorage)) == playerId)
+			if (networkPlayers.rows[index].networkPlayerId == playerId)
 				return index;
 		}
 

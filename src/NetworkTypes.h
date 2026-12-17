@@ -1,11 +1,10 @@
 #pragma once
 
 #include <Windows.h>
-#include <cstdint>
+#include "NetworkIdentity.h"
 
 // In-process bridge layouts retained for the reconstructed game and GUI.
 // These records are never serialized by the modern transport.
-using NetworkPlayerId = std::uint32_t;
 using NetworkBufferHandle = std::uint32_t;
 
 struct NetworkSessionDescription
@@ -43,8 +42,5 @@ namespace NNetwork
 {
 	inline constexpr GUID TcpIpProvider = { 0xEBFE7BA0u, 0x628Du, 0x11D2u, { 0xAE, 0x0F, 0, 0x60, 0x97, 0xB0, 0x14, 0x11 } };
 	inline constexpr std::uint16_t DefaultNetworkPort = 25840;
-	// Protocol 15 also requires workforce selection before native profession setup.
-	inline constexpr std::uint32_t NetworkProtocolVersion = 15;
 	inline constexpr std::uint8_t FileTransferCancelPacketType = 16;
-	inline constexpr std::uint32_t MaximumNetworkPlayers = 10;
 }

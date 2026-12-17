@@ -13,7 +13,7 @@
 #include "SwitchIdentifiers.h"
 #include "XCrtFileAccess.h"
 
-#include <cstring>
+#include <iterator>
 
 namespace NC2Logic
 {
@@ -82,51 +82,37 @@ namespace NMasterControlProgram
 			return;
 		}
 
-		const bool suppressCentering = Read<std::uint32_t>(&mGameControlStartupData, NC2Layout::GameControlStartupOffset::Mode) == 2;
-		NC2Logic::gGameControlStartupData.Reset();
+		auto& startup = NC2Logic::gGameControlStartupData;
+		startup.Reset();
 
-		if (Read<std::uint32_t>(&mGameControlStartupData, NC2Layout::GameControlStartupOffset::Mode) != 0)
+		if (mGameControlStartupData.mMode != SwitchIds::GameStartupMode::None)
 		{
-			std::memcpy(&NC2Logic::gGameControlStartupData, &mGameControlStartupData, sizeof(mGameControlStartupData));
+			startup = mGameControlStartupData;
 			mGameControlStartupData.Reset();
 		}
 
-		std::byte savedStartupData[288];
-		std::memcpy(savedStartupData, &NC2Logic::gGameControlStartupData, sizeof(savedStartupData));
+		// Loading a map or save can tear down the old world and clear the global record.
+		const auto request = startup;
 		NC2Logic::Game_WorkOnStartUpData();
-		std::memcpy(&NC2Logic::gGameControlStartupData, savedStartupData, sizeof(savedStartupData));
+		startup = request;
 
 		std::int32_t controllingPlayer = 0;
-		const std::uint32_t startupType = Read<std::uint32_t>(savedStartupData, NC2Layout::GameControlStartupOffset::Mode);
-
-		if (startupType == SwitchIds::GameStartupMode::MultiplayerMap || startupType == SwitchIds::GameStartupMode::SkirmishMap)
-		{
-			const std::uint32_t localId = Read<std::uint32_t>(savedStartupData, NC2Layout::GameControlStartupOffset::LocalNetworkPlayerId);
-
-			for (std::uint32_t player = 0; player < 20; ++player)
-			{
-				if (Read<std::uint32_t>(&NC2Logic::gGameControlStartupData, NC2Layout::GameControlStartupOffset::FirstPlayerNetworkId + player * NC2Layout::RecordSize::GameControlStartupPlayer) == localId)
-				{
-					controllingPlayer = static_cast<std::int32_t>(player);
-					break;
-				}
-			}
-		}
+		const auto startupType = request.mMode;
 
 		if (startupType == SwitchIds::GameStartupMode::MultiplayerContinue)
 		{
-			for (std::uint32_t player = 0; player < 20; ++player)
+			for (std::uint32_t player = 0; player < std::size(request.mPlayers); ++player)
 			{
-				const std::uint32_t type = Read<std::uint32_t>(&NC2Logic::gGameControlStartupData, NC2Layout::GameControlStartupOffset::FirstPlayerType + player * NC2Layout::RecordSize::GameControlStartupPlayer);
+				const auto& selected = request.mPlayers[player];
 
-				if (type == 0)
+				if (selected.type == 0)
 					continue;
 
 				void* playerData = static_cast<std::byte*>(NC2Logic::gGameControl) + player * NC2Layout::RecordSize::GameControlPlayerSigned;
 
-				if (type == 1)
+				if (selected.type == 1)
 				{
-					Write<std::uint32_t>(playerData, NC2Layout::GameControlPlayerOffset::NetworkPlayerId, Read<std::uint32_t>(&NC2Logic::gGameControlStartupData, NC2Layout::GameControlStartupOffset::FirstPlayerNetworkId + player * NC2Layout::RecordSize::GameControlStartupPlayer));
+					Write<std::uint32_t>(playerData, NC2Layout::GameControlPlayerOffset::NetworkPlayerId, selected.networkPlayerId);
 					Write<std::uint32_t>(playerData, NC2Layout::GameControlPlayerOffset::Type, 1);
 				}
 				else if (Read<std::uint32_t>(playerData, NC2Layout::GameControlPlayerOffset::Type) == 1)
@@ -138,22 +124,16 @@ namespace NMasterControlProgram
 			}
 
 			NC2Logic::GameTime_ResetNetworkSynchronization();
-
-			for (std::uint32_t player = 0; player < 20; ++player)
-			{
-				if (Read<std::uint32_t>(&NC2Logic::gGameControlStartupData, NC2Layout::GameControlStartupOffset::FirstPlayerNetworkId + player * NC2Layout::RecordSize::GameControlStartupPlayer) == Read<std::uint32_t>(&NC2Logic::gGameControlStartupData, NC2Layout::GameControlStartupOffset::LocalNetworkPlayerId))
-				{
-					controllingPlayer = static_cast<std::int32_t>(player);
-					break;
-				}
-			}
 		}
+
+		if (startupType == SwitchIds::GameStartupMode::MultiplayerMap || startupType == SwitchIds::GameStartupMode::MultiplayerContinue || startupType == SwitchIds::GameStartupMode::SkirmishMap)
+			controllingPlayer = request.LocalPlayerIndex();
 
 		if (startupType == SwitchIds::GameStartupMode::Savegame && NC2Logic::gGameStaticVars.networkGame == 0 && NRemaster::CivilizationBuildings::IsActive())
 		{
 			// Local skirmish saves may put the sole human in a slot other than zero.
 
-			for (std::uint32_t player = 0; player < 20; ++player)
+			for (std::uint32_t player = 0; player < NC2Runtime::GameControlLimits::Players; ++player)
 			{
 				const auto* data = static_cast<const std::byte*>(NC2Logic::gGameControl) + player * NC2Layout::RecordSize::GameControlPlayer;
 
@@ -167,7 +147,7 @@ namespace NMasterControlProgram
 
 		NInGameGuiManager::CInGameGuiManager::sTheObjectPtr->ControllingPlayer_Set(controllingPlayer, true);
 
-		if (!suppressCentering)
+		if (startupType != SwitchIds::GameStartupMode::Savegame)
 			NC2InGameGuiEntryPoints::C2IGG_EntryPoint_MainDisplay_SetControllingPlayerCenterPosition();
 	}
 }

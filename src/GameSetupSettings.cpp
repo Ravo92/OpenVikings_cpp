@@ -1,22 +1,51 @@
 #include "GameSetupSettings.h"
+#include "C2ControlStartup.h"
 #include "GameSetupMenu.h"
 #include "GameSetupStartup.h"
 #include "SkirmishMenu.h"
+#include "NetworkSessionAccess.h"
 #include "NetworkLobbySettings.h"
 #include "C2LanguageTools.h"
 #include "C2CleanMapsManager.h"
 #include "C2LifetimeGlobals.h"
-#include "C2LifetimeAccess.h"
-#include "C2ObjectLayout.h"
 #include "GameProfile.h"
 #include "MainMenuGuiManager.h"
 #include "SwitchIdentifiers.h"
 #include "XCrtFileAccess.h"
 #include "XIniFileReader.h"
 
+#include <iterator>
+
+NC2Logic::SGameControlStartupData NC2MainMenuGuiManager::SMenuLobbyStorage::BuildStartup(std::uint32_t startupMode, std::uint32_t localPlayerId) const
+{
+	NC2Logic::SGameControlStartupData result;
+	result.mMode = startupMode;
+	result.mLocalNetworkPlayerId = localPlayerId;
+
+	// A continued game restores its own map and difficulty from the save.
+
+	if (startupMode != SwitchIds::GameStartupMode::MultiplayerContinue)
+	{
+		result.mMultiplayerMapGuid = mapGuid;
+		result.mDifficultyLevel = difficulty;
+	}
+
+	// Local setup has already applied the map's color choices.
+	const bool useFixedPalette = fixedPlayerColors && startupMode != SwitchIds::GameStartupMode::SkirmishMap;
+	static_assert(std::extent_v<decltype(result.mPlayers)> == std::extent_v<decltype(players)>);
+
+	for (std::uint32_t i = 0; i < std::size(players); ++i)
+	{
+		const auto& player = players[i];
+		const auto color = useFixedPalette ? FixedPlayerColor(i) : player.color;
+		result.mPlayers[i] = { player.type, color, player.networkPlayerId };
+	}
+
+	return result;
+}
+
 namespace NRemaster::GameSetup
 {
-	using namespace NC2Lifetime;
 	using NC2MainMenuGuiManager::CGuiManager;
 
 	namespace
@@ -107,12 +136,6 @@ namespace NRemaster::GameSetup
 		return map.hiddenFromSelection == 0 && (map.multiplayerOnly != 0 || (map.mapTypes & ((1u << 4) | (1u << 6))) != 0);
 	}
 
-	std::uint32_t Row(std::uint32_t slot)
-	{
-
-		return NC2Layout::MainMenuManagerOffset::LobbyPlayerRows + slot * NC2Layout::RecordSize::MenuLobbyPlayerRowUnsigned;
-	}
-
 	bool Playable(std::uint32_t tribe)
 	{
 
@@ -121,10 +144,10 @@ namespace NRemaster::GameSetup
 
 	bool Customizable(const CGuiManager& gui, std::uint32_t slot)
 	{
-		if (slot >= 20 || Read<std::uint32_t>(gui.lobbyData, 0) != 1)
+		if (slot >= 20 || gui.lobbyData.mode != 1)
 			return false;
 
-		const auto flags = Read<std::uint32_t>(&gui, Row(slot) + 8);
+		const auto flags = gui.lobbyData.players[slot].options;
 
 		return (flags & 2) != 0 && (flags & 0x80000000u) == 0 && Playable(GetChoices().mapTribes[slot]);
 	}
@@ -134,7 +157,7 @@ namespace NRemaster::GameSetup
 		if (slot >= 20)
 			return 0;
 
-		const auto flags = Read<std::uint32_t>(&gui, Row(slot) + 8);
+		const auto flags = gui.lobbyData.players[slot].options;
 
 		if ((flags & 0x80000000u) != 0)
 			return 0;
@@ -144,7 +167,7 @@ namespace NRemaster::GameSetup
 
 	bool CanChooseTribe(const CGuiManager& gui, std::uint32_t slot)
 	{
-		const auto kind = slot < 20 ? Read<std::uint32_t>(&gui, Row(slot) + 4) : 0;
+		const auto kind = slot < 20 ? gui.lobbyData.players[slot].type : 0;
 
 		return Customizable(gui, slot) && (kind == 2 || (kind == 1 && IsLocal(gui)));
 	}
@@ -192,7 +215,7 @@ namespace NRemaster::GameSetup
 		{
 			Skirmish::AutoAssignPlayers(gui);
 		}
-		else
+		else if constexpr (NNetwork::HasTransport)
 		{
 			NNetwork::Lobby::AutoAssignPlayers(gui);
 		}

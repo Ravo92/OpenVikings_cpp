@@ -1,5 +1,5 @@
 #include "XBobManager.h"
-#include "HardwareSpriteRenderer.h"
+#include "render/SpriteSubmission.h"
 #include "XCrtFileAccess.h"
 #include "XFileAccess.h"
 #include "XMemory.h"
@@ -29,7 +29,8 @@ namespace NXBasics
 	// Original function: FUN_00439905.
 	CBobManager::~CBobManager()
 	{
-		NRemaster::Rendering::InvalidateHardwareSprites(this);
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+			NRemaster::Rendering::InvalidateHardwareSprites(this);
 
 		if (mBobDataMemory != nullptr)
 		{
@@ -305,7 +306,8 @@ namespace NXBasics
 	// Original function: FUN_00439a12
 	void CBobManager::l_Generate_ResizePackedLineDataBuffer(std::uint32_t size)
 	{
-		NRemaster::Rendering::InvalidateHardwareSprites(this);
+		if constexpr (NRemaster::Rendering::HasHardwareSprites)
+			NRemaster::Rendering::InvalidateHardwareSprites(this);
 
 		if (mPackedLineDataMemory != nullptr)
 		{

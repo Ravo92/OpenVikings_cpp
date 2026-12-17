@@ -1,18 +1,23 @@
 #include "C2ControlStartup.h"
 
-#include <cstring>
+#include <iterator>
 
 namespace NC2Logic
 {
-	// Original function: FUN_00406b33
-	SGameControlStartupData::SGameControlStartupData()
-	{
-		std::memset(this, 0, sizeof(*this));
-	}
-
 	// Original function: FUN_00406b4a
 	void SGameControlStartupData::Reset()
 	{
-		std::memset(this, 0, sizeof(*this));
+		*this = { };
+	}
+
+	std::int32_t SGameControlStartupData::LocalPlayerIndex() const
+	{
+		for (std::size_t index = 0; index < std::size(mPlayers); ++index)
+		{
+			if (mPlayers[index].networkPlayerId == mLocalNetworkPlayerId)
+				return static_cast<std::int32_t>(index);
+		}
+
+		return 0;
 	}
 }

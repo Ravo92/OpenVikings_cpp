@@ -21,7 +21,7 @@
 #include <cstdarg>
 #include <cstring>
 #include <new>
-#include <Windows.h>
+#include "platform/Clock.h"
 
 // Compatibility callback binding used by the existing manager registration.
 bool __cdecl InGameGuiManager_ls_Logic_CallbackFunction(unsigned int type, std::uintptr_t userData, std::uintptr_t param1, std::uintptr_t param2, std::uintptr_t param3)
@@ -79,7 +79,7 @@ namespace
 	double CalculateFrameRate(void* calculator)
 	{
 
-		return CalculateFrameRate(calculator, timeGetTime());
+		return CalculateFrameRate(calculator, NRemaster::Platform::Milliseconds());
 	}
 }
 

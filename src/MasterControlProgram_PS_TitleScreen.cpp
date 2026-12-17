@@ -1,15 +1,13 @@
+#include "platform/Clock.h"
 #include "C2LanguageTools.h"
 #include "C2LifetimeAccess.h"
 #include "C2ObjectLayout.h"
 #include "C2RuntimeConstants.h"
-#include "GameProfile.h"
 #include "MasterControlProgram.h"
 #include "MasterPropertyManager.h"
 #include "RemasterLog.h"
 #include "SwitchIdentifiers.h"
-#include "WindowsVideoPlayer.h"
 #include "X2DApplication.h"
-#include "X2DWindow.h"
 #include "XBitmap.h"
 #include "XCrtFileAccess.h"
 #include "XFile.h"
@@ -21,12 +19,12 @@
 #include "XPicture.h"
 #include "XStorableIO.h"
 
-#include <cstring>
 #include <new>
+#include <utility>
 
 namespace
 {
-	using namespace NC2Lifetime;
+	using NMasterControlProgram::STitleScreenStorage;
 
 	// Complete 0050F630..0050F637 region: unclassified cleared byte, padding, manager pointer.
 	// Windows has no read xref for the cleared byte; its legacy field name is retained.
@@ -34,166 +32,108 @@ namespace
 	{
 		std::uint8_t state;
 		std::byte padding[3];
-		void* manager;
+		STitleScreenStorage* manager;
 	};
 
 	static STitleScreenStaticVars gTitleScreen{ };
 	// Remaster-only input latch; not part of the original static region or saved data.
 	static bool gTitleScreenMouseButtonDown = false;
 
-	// Repeated original bitmap allocation sequence; callers retain their lifetimes.
-	static NXBasics::CBitmap* TitleScreen_CreateBitmap(std::int32_t width, std::int32_t height, std::int32_t depth, void* memory)
+	static NXBasics::CBitmap* LoadDisplayPicture(const char* fileName)
 	{
+		NXBasics::CPicture picture(fileName);
+		auto* source = picture.GetBitmap();
 
-		return memory != nullptr ? ::new (memory) NXBasics::CBitmap(width, height, depth) : nullptr;
+		if (!source)
+			return nullptr;
+
+		const auto& bounds = source->GetRectangle();
+		const auto depth = NXBasics::ConvertBitsToTDepth(NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayDepth());
+		auto* copy = new (std::nothrow) NXBasics::CBitmap(bounds.width, bounds.height, depth);
+
+		if (copy)
+			source->CopyIntoBitmap(copy, 0, 0);
+
+		return copy;
 	}
 
 	// Original function: FUN_00402e88.
-	static void TitleScreen_GfxData_Load(void* manager)
+	static bool TitleScreen_GfxData_Load(STitleScreenStorage* manager)
 	{
 		char fileName[260];
-		NC2Logic::LanguageTool_GetFilename("data\\gui\\lang\\%s\\pictures\\titlescreen.bmp", fileName, false);
-		{
-			NXBasics::CPicture picture(fileName);
-			auto* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CBitmap), 1);
-			NXBasics::CBitmap* bitmap = nullptr;
 
-			if (memory != nullptr)
-			{
-				auto* widthBitmap = picture.GetBitmap();
-				auto* heightBitmap = widthBitmap;
-				const auto depth = NXBasics::ConvertBitsToTDepth(NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayDepth());
-				bitmap = TitleScreen_CreateBitmap(widthBitmap->GetRectangle().width, heightBitmap->GetRectangle().height, depth, memory);
-			}
+		if (!NC2Logic::LanguageTool_GetFilename("data\\gui\\lang\\%s\\pictures\\titlescreen.bmp", fileName, false))
+			return false;
 
-			Write(manager, NC2Layout::TitleScreenManagerOffset::PictureBitmap, bitmap);
-			picture.GetBitmap()->CopyIntoBitmap(bitmap, 0, 0);
-		}
-		auto* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CBitmap), 1);
-		NXBasics::CBitmap* bitmap = nullptr;
+		manager->pictureBitmap = LoadDisplayPicture(fileName);
 
-		if (memory != nullptr)
-		{
-			auto* heightApplication = NXSys2DApp::CApplication::sTheObjectPtr;
-			auto* widthApplication = heightApplication;
-			const auto depth = NXBasics::ConvertBitsToTDepth(heightApplication->GetDisplayDepth());
-			const auto height = heightApplication->GetDisplayHeight();
-			const auto width = widthApplication->GetDisplayWidth();
-			bitmap = TitleScreen_CreateBitmap(width, height, depth, memory);
-		}
+		if (!manager->pictureBitmap)
+			return false;
 
-		Write(manager, NC2Layout::TitleScreenManagerOffset::ScreenBitmap, bitmap);
-		bitmap->Fill(NXBasics::SColorRGB(0, 0, 0));
-		auto* font = static_cast<NXBasics::CFont*>(NXBasics::XB_Storable_LoadObject("data\\gui\\fonts\\font10.fnt"));
-		Write(manager, NC2Layout::TitleScreenManagerOffset::Font, font);
-		Write<std::uint32_t>(font, NC2Layout::FontOffset::CharacterSpacing, NXBasics::IntegerRange::UInt32Maximum);
-		memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CPalette), 1);
-		auto* palette = memory != nullptr ? ::new (memory) NXBasics::CPalette() : nullptr;
-		Write(manager, NC2Layout::TitleScreenManagerOffset::GrayscalePalette, palette);
+		manager->screenBitmap = NMasterControlProgram::SMoviePlayback::CreateScreen();
+
+		if (!manager->screenBitmap)
+			return false;
+
+		manager->font = static_cast<NXBasics::CFont*>(NXBasics::XB_Storable_LoadObject("data\\gui\\fonts\\font10.fnt"));
+
+		if (!manager->font)
+			return false;
+
+		NC2Lifetime::Write<std::int32_t>(manager->font, NC2Layout::FontOffset::CharacterSpacing, -1);
+
+		manager->grayscalePalette = new (std::nothrow) NXBasics::CPalette();
+
+		if (!manager->grayscalePalette)
+			return false;
+
+		auto* colors = reinterpret_cast<NXBasics::SColorRGB*>(manager->grayscalePalette->GetColorData());
 
 		for (std::uint32_t index = 0; index < NC2Runtime::TitleScreenLimits::PaletteColors; ++index)
 		{
-			reinterpret_cast<NXBasics::SColorRGB*>(reinterpret_cast<std::byte*>(palette) + NC2Layout::PaletteOffset::Colors + index * NC2Layout::RecordSize::PaletteColor)->SetColors(static_cast<std::uint8_t>(index), static_cast<std::uint8_t>(index), static_cast<std::uint8_t>(index));
+			const auto level = static_cast<std::uint8_t>(index);
+			colors[index].SetColors(level, level, level);
 		}
-	}
-
-	// Original function: FUN_00402fcb; resource fields remain unchanged.
-	static void TitleScreen_GfxData_Free(void* manager)
-	{
-		if (auto* palette = Read<NXBasics::CPalette*>(manager, NC2Layout::TitleScreenManagerOffset::GrayscalePalette))
-			delete palette;
-
-		if (auto* font = Read<NXBasics::CFont*>(manager, NC2Layout::TitleScreenManagerOffset::Font))
-			delete font;
-
-		if (auto* bitmap = Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::ScreenBitmap))
-			delete bitmap;
-
-		if (auto* bitmap = Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::PictureBitmap))
-			delete bitmap;
-	}
-
-	// Original function: FUN_00402af2.
-	static bool TitleScreen_FMV_Start(void* manager)
-	{
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode) == 0)
-			return false;
-
-		char pattern[260], fileName[260];
-		// Requested installation layout: loose films are stored in DataX\FMV.
-		NXBasics::Runtime_PrintString(pattern, "datax\\FMV\\%%s\\%s.%s", static_cast<const char*>(manager) + NC2Layout::TitleScreenManagerOffset::FmvStem, NRemaster::GetFmvFileExtension());
-
-		if (!NC2Logic::LanguageTool_GetFilename(pattern, fileName, false))
-		{
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "title_fmv_missing", "pattern=%s", pattern);
-			return false;
-		}
-
-		Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::ScreenBitmap)->Fill(NXBasics::SColorRGB(0, 0, 0));
-
-		if (NWindowsVideo::CVideoPlayer::sTheObjectPtr == nullptr)
-		{
-			if (auto* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NWindowsVideo::CVideoPlayer), 1))
-				new (memory) NWindowsVideo::CVideoPlayer();
-		}
-
-		auto* video = NWindowsVideo::CVideoPlayer::sTheObjectPtr;
-		const bool enableAudio = !NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("fx_off");
-
-		if (video != nullptr && video->Open(fileName, enableAudio))
-		{
-			video->Start();
-			Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive, video->IsPlaying() ? 1 : 0);
-		}
-
-		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "title_fmv_start", "file=%s playing=%u", fileName, static_cast<unsigned>(Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive)));
-
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive) == 0)
-			return false;
-
-		NXSysMouseManager::CMouseManager::sTheObjectPtr->SetHideSystemMouseCursorWhenFullscreenState(true);
-		Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::CursorHideRequested, 1);
 
 		return true;
 	}
 
-	// Original function: FUN_00402c08; the force argument is unused by Windows.
-	static void TitleScreen_UpdateDisplay(void* manager, bool /*force*/)
+	// Original function: FUN_00402fcb.
+	static void TitleScreen_GfxData_Free(STitleScreenStorage* manager)
 	{
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive) != 0)
+		delete std::exchange(manager->grayscalePalette, nullptr);
+		delete std::exchange(manager->font, nullptr);
+		delete std::exchange(manager->screenBitmap, nullptr);
+		delete std::exchange(manager->pictureBitmap, nullptr);
+	}
+
+	// Original function: FUN_00402c08.
+	static void TitleScreen_UpdateDisplay(STitleScreenStorage* manager)
+	{
+		if (manager->movie.IsPlaying())
 		{
-			auto* video = NWindowsVideo::CVideoPlayer::sTheObjectPtr;
+			manager->movie.Update();
 
-			if (video != nullptr && video->IsPlaying())
-			{
-				video->Update(NXSys2DApp::CApplication::sTheObjectPtr->GetDisplay());
-
-				return;
-			}
-		}
-		else
-		{
-			Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::PictureBitmap)->CopyIntoBitmap_FitIn(Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::ScreenBitmap));
+			return;
 		}
 
-		NXSys2DApp::CApplication::sTheObjectPtr->BitmapToScreen(Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::ScreenBitmap), 0, 0);
+		if (!manager->movie.active)
+			manager->pictureBitmap->CopyIntoBitmap_FitIn(manager->screenBitmap);
+
+		NXSys2DApp::CApplication::sTheObjectPtr->BitmapToScreen(manager->screenBitmap, 0, 0);
 	}
 
 	// Original function: FUN_00402c90.
-	static void TitleScreen_ToNextMode(void* manager)
+	static void TitleScreen_ToNextMode(STitleScreenStorage* manager)
 	{
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive) != 0)
-		{
-			NWindowsVideo::CVideoPlayer::sTheObjectPtr->Stop();
-			Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive, 0);
-		}
+		manager->movie.Stop();
 
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::NextIntroPending) != 0)
+		if (manager->nextIntroPending != 0)
 		{
-			Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::NextIntroPending, 0);
-			std::strcpy(static_cast<char*>(manager) + NC2Layout::TitleScreenManagerOffset::FmvStem, "intro");
+			manager->nextIntroPending = 0;
+			manager->movie.Request("intro");
 
-			if (TitleScreen_FMV_Start(manager))
+			if (manager->movie.Start(*manager->screenBitmap))
 				return;
 		}
 
@@ -208,44 +148,38 @@ namespace
 			return;
 		}
 
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode) != 0)
+		if (manager->movie.requested != 0)
 		{
 			NMasterControlProgram::CMasterControlProgram::sTheObjectPtr->DisplayResolution_ResetToUserResolution();
 			TitleScreen_GfxData_Free(manager);
-			TitleScreen_GfxData_Load(manager);
+
+			if (!TitleScreen_GfxData_Load(manager))
+			{
+				master->RequestExit();
+				return;
+			}
 		}
 
-		bool forceChange = false;
-
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PrePictureSequence) != 0 || Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PostPictureSequence) != 0)
+		if (manager->prePictureSequence != 0 || manager->postPictureSequence != 0)
 		{
-			const auto index = Read<std::uint32_t>(manager, NC2Layout::TitleScreenManagerOffset::PictureIndex) + 1u;
-			Write(manager, NC2Layout::TitleScreenManagerOffset::PictureIndex, index);
-			const char* prefix = Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PrePictureSequence) != 0 ? "pre" : "post";
+			const auto index = manager->pictureIndex + 1u;
+			manager->pictureIndex = index;
+			const char* prefix = manager->prePictureSequence != 0 ? "pre" : "post";
 			char fileName[200];
 			NXBasics::Runtime_PrintString(fileName, "datax\\pictures\\%s%2.2d.bmp", prefix, NXBasics::Runtime_TimeSigned32(index));
 
 			if (NXBasics::CFile::FileSystem_Tool_FileExists(fileName, true))
 			{
-				if (auto* bitmap = Read<NXBasics::CBitmap*>(manager, NC2Layout::TitleScreenManagerOffset::PictureBitmap))
-					delete bitmap;
+				auto* picture = LoadDisplayPicture(fileName);
 
-				Write<void*>(manager, NC2Layout::TitleScreenManagerOffset::PictureBitmap, nullptr);
-				NXBasics::CPicture picture(fileName);
-				auto* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(NXBasics::CBitmap), 1);
-				NXBasics::CBitmap* bitmap = nullptr;
-
-				if (memory != nullptr)
+				if (!picture)
 				{
-					auto* heightBitmap = picture.GetBitmap();
-					auto* widthBitmap = heightBitmap;
-					const auto depth = NXBasics::ConvertBitsToTDepth(NXSys2DApp::CApplication::sTheObjectPtr->GetDisplayDepth());
-					bitmap = TitleScreen_CreateBitmap(widthBitmap->GetRectangle().width, heightBitmap->GetRectangle().height, depth, memory);
+					master->RequestExit();
+					return;
 				}
 
-				Write(manager, NC2Layout::TitleScreenManagerOffset::PictureBitmap, bitmap);
-				picture.GetBitmap()->CopyIntoBitmap(bitmap, 0, 0);
-				Write<std::uint32_t>(manager, NC2Layout::TitleScreenManagerOffset::PictureStartedAtMilliseconds, timeGetTime());
+				delete std::exchange(manager->pictureBitmap, picture);
+				manager->pictureStartedAtMilliseconds = NRemaster::Platform::Milliseconds();
 				return;
 			}
 
@@ -256,19 +190,17 @@ namespace
 				return;
 			}
 
-			if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PostPictureSequence) != 0)
+			if (manager->postPictureSequence != 0)
 			{
-				Write<std::uint8_t>(NMasterControlProgram::CMasterControlProgram::sTheObjectPtr, NC2Layout::MasterControlOffset::ExitRequested, 1);
+				master->RequestExit();
 
 				return;
 			}
-
-			forceChange = true;
 		}
 
 		for (std::uint32_t frame = 0; frame < NC2Runtime::TitleScreenLimits::TransitionDisplayUpdates; ++frame)
 		{
-			TitleScreen_UpdateDisplay(manager, forceChange);
+			TitleScreen_UpdateDisplay(manager);
 			NXSys2DApp::CApplication::sTheObjectPtr->UpdateDisplay();
 		}
 
@@ -277,13 +209,11 @@ namespace
 	}
 
 	// Original function: FUN_004027d2.
-	static void* TitleScreen_Construct(void* manager)
+	static bool TitleScreen_Construct(STitleScreenStorage* manager)
 	{
 		gTitleScreen.manager = manager;
-		std::memset(manager, 0, NC2Layout::ObjectSize::TitleScreenManager);
 		gTitleScreen.state = 0;
 		gTitleScreenMouseButtonDown = NXSysMouseManager::CMouseManager::sTheObjectPtr->IsAnyButtonDown();
-		Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode, 0);
 
 		if (NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("game_start_pre_picture_sequence"))
 		{
@@ -291,87 +221,68 @@ namespace
 
 			if (NXBasics::CFile::FileSystem_Tool_FileExists("datax\\pictures\\pre00.bmp", true))
 			{
-				Write<std::uint32_t>(manager, NC2Layout::TitleScreenManagerOffset::PictureIndex, NXBasics::IntegerRange::UInt32Maximum);
-				Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PrePictureSequence, 1);
+				manager->pictureIndex = NXBasics::IntegerRange::UInt32Maximum;
+				manager->prePictureSequence = 1;
 				NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_Add("game_start_pre_intro", false, 0, nullptr);
 			}
 		}
 
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PrePictureSequence) == 0)
+		if (manager->prePictureSequence == 0)
 		{
 			if (!NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("intro_skip"))
 			{
-				Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode, 1);
-				std::strcpy(static_cast<char*>(manager) + NC2Layout::TitleScreenManagerOffset::FmvStem, "intro_00");
-				Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::NextIntroPending, 1);
+				manager->movie.Request("intro_00");
+				manager->nextIntroPending = 1;
 			}
 
 			NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_Add("intro_skip", false, 0, nullptr);
 
-			if (NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("start_fmv"))
-			{
-				const char* caption = NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_GetStringValuePtr("start_fmv");
-				Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode, 1);
-				std::strcpy(static_cast<char*>(manager) + NC2Layout::TitleScreenManagerOffset::FmvStem, caption);
-				NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_Remove("start_fmv");
-			}
+			manager->movie.ConsumeProperty("start_fmv");
 		}
 
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode) == 0 && NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("game_start_post_picture_sequence"))
+		if (manager->movie.requested == 0 && NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("game_start_post_picture_sequence"))
 		{
 			NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_Remove("game_start_post_picture_sequence");
-			// Requested missing-asset fallback: the native sequence end already
-			// requests program exit when the next post picture does not exist.
-			Write<std::uint32_t>(manager, NC2Layout::TitleScreenManagerOffset::PictureIndex, NXBasics::IntegerRange::UInt32Maximum);
-			Write<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PostPictureSequence, 1);
+			manager->pictureIndex = NXBasics::IntegerRange::UInt32Maximum;
+			manager->postPictureSequence = 1;
 		}
 
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode) != 0)
+		manager->movie.SetResolution();
+
+		if (!TitleScreen_GfxData_Load(manager))
+			return false;
+
+		if (manager->movie.requested != 0)
 		{
-			NMasterControlProgram::CMasterControlProgram::sTheObjectPtr->DisplayResolution_SetDirectly(NC2Runtime::TitleScreenGeometry::IntroWidth, NC2Runtime::TitleScreenGeometry::IntroHeight, NC2Runtime::DisplayDepthBits::TrueColor, false, false, true);
+			manager->movie.Start(*manager->screenBitmap);
 		}
-
-		TitleScreen_GfxData_Load(manager);
-
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode) != 0)
-		{
-			TitleScreen_FMV_Start(manager);
-		}
-		else if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PrePictureSequence) != 0 || Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PostPictureSequence) != 0 || NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("tincat") || NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("game_pre_stuff_skip"))
+		else if (manager->prePictureSequence != 0 || manager->postPictureSequence != 0 || NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("tincat") || NMasterPropertyManager::CPropertyManager::sTheObjectPtr->Property_DoesExists("game_pre_stuff_skip"))
 		{
 			TitleScreen_ToNextMode(manager);
 		}
 
-		return manager;
+		return true;
 	}
 
 	// Original function: FUN_00402a15.
-	static void TitleScreen_Destruct(void* manager)
+	static void TitleScreen_Destruct(STitleScreenStorage* manager)
 	{
-		if (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::CursorHideRequested) != 0)
-			NXSysMouseManager::CMouseManager::sTheObjectPtr->SetHideSystemMouseCursorWhenFullscreenState(false);
-
-		if (auto* video = NWindowsVideo::CVideoPlayer::sTheObjectPtr)
-		{
-			video->~CVideoPlayer();
-			NXBasics::Runtime_Free(video);
-		}
-
+		manager->movie.Release();
 		TitleScreen_GfxData_Free(manager);
 		gTitleScreen.manager = nullptr;
 	}
 
 	// Original function: FUN_00402a58.
-	static void TitleScreen_System_Update(void* manager)
+	static void TitleScreen_System_Update(STitleScreenStorage* manager)
 	{
 		const bool mouseButtonDown = NXSysMouseManager::CMouseManager::sTheObjectPtr->IsAnyButtonDown();
 		const bool mousePressed = mouseButtonDown && !gTitleScreenMouseButtonDown;
 		gTitleScreenMouseButtonDown = mouseButtonDown;
 
-		bool advance = Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode) != 0 && (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvActive) == 0 || !NWindowsVideo::CVideoPlayer::sTheObjectPtr->IsPlaying());
+		bool advance = manager->movie.requested != 0 && !manager->movie.IsPlaying();
 
-		if (!advance && (Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PostPictureSequence) != 0 || Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::PrePictureSequence) != 0))
-			advance = timeGetTime() > Read<std::uint32_t>(manager, NC2Layout::TitleScreenManagerOffset::PictureStartedAtMilliseconds) + NC2Runtime::TitleScreenTiming::PictureDurationMillisecondsUnsigned;
+		if (!advance && (manager->postPictureSequence != 0 || manager->prePictureSequence != 0))
+			advance = NRemaster::Platform::Milliseconds() - manager->pictureStartedAtMilliseconds > NC2Runtime::TitleScreenTiming::PictureDurationMillisecondsUnsigned;
 
 		if (advance)
 		{
@@ -385,12 +296,12 @@ namespace
 		if ((NXSysKeyManager::CKeyManager::sTheObjectPtr->GetKey(message) && message.state != 0 && (message.TextCharacter() == SwitchIds::TitleScreenSkipKey::Space || message.keyCode == SwitchIds::TitleScreenSkipKey::Escape)) || mousePressed)
 		{
 			NXSysKeyManager::CKeyManager::sTheObjectPtr->Init();
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "title_input_skip", "mouse_press=%u fmv=%u next_intro=%u", static_cast<unsigned>(mousePressed), static_cast<unsigned>(Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::FmvMode)), static_cast<unsigned>(Read<std::uint8_t>(manager, NC2Layout::TitleScreenManagerOffset::NextIntroPending)));
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "title_input_skip", "mouse_press=%u fmv=%u next_intro=%u", static_cast<unsigned>(mousePressed), static_cast<unsigned>(manager->movie.requested), static_cast<unsigned>(manager->nextIntroPending));
 			TitleScreen_ToNextMode(manager);
 		}
 		else
 		{
-			TitleScreen_UpdateDisplay(manager, false);
+			TitleScreen_UpdateDisplay(manager);
 		}
 	}
 }
@@ -399,7 +310,7 @@ namespace NMasterControlProgram
 {
 	void CMasterControlProgram::Remaster_PlayMainMenuIntro()
 	{
-		if (!Remaster_IsMainMenuActive() || mWantedProgramState != 0)
+		if (!Remaster_IsMainMenuActive() || mWantedProgramState != TProgramState::NoRequest)
 		{
 
 			return;
@@ -413,12 +324,18 @@ namespace NMasterControlProgram
 	// Original function: FUN_00402773.
 	bool CMasterControlProgram::System_ProgramState_TitleScreen_StartUp()
 	{
-		mProgramState = SwitchIds::ProgramState::TitleScreenStartUp;
+		mProgramState = TProgramState::TitleScreenStartUp;
 
-		if (auto* memory = NXBasics::Runtime_AllocateWithNewHandler(NC2Layout::ObjectSize::TitleScreenManager, 1))
-			TitleScreen_Construct(memory);
+		auto* memory = NXBasics::Runtime_AllocateWithNewHandler(sizeof(STitleScreenStorage));
 
-		mProgramState = static_cast<std::int32_t>(TProgramState::TitleScreen);
+		if (!memory || !TitleScreen_Construct(::new (memory) STitleScreenStorage{ }))
+		{
+			System_ProgramState_TitleScreen_ShutDown();
+			RequestExit();
+			return false;
+		}
+
+		mProgramState = TProgramState::TitleScreen;
 
 		return true;
 	}
@@ -426,22 +343,22 @@ namespace NMasterControlProgram
 	// Original function: FUN_0040279c.
 	void CMasterControlProgram::System_ProgramState_TitleScreen_ShutDown()
 	{
-		mProgramState = SwitchIds::ProgramState::TitleScreenShutDown;
+		mProgramState = TProgramState::TitleScreenShutDown;
 
-		if (void* manager = gTitleScreen.manager)
+		if (auto* manager = gTitleScreen.manager)
 		{
 			TitleScreen_Destruct(manager);
 			NXBasics::Runtime_Free(manager);
 		}
 
-		if (mMainMenuIntroActive && mWantedProgramState != static_cast<std::int32_t>(TProgramState::MainMenu))
+		if (mMainMenuIntroActive && mWantedProgramState != TProgramState::MainMenu)
 		{
 			// A window close or another transition still owns full menu cleanup.
 			mMainMenuIntroActive = false;
 			System_ProgramState_MainMenu_ShutDown();
 		}
 
-		mProgramState = static_cast<std::int32_t>(TProgramState::None);
+		mProgramState = TProgramState::None;
 	}
 
 	// Original function: FUN_004027c7.

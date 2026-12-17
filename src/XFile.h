@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace NXBasics
 {
@@ -43,6 +44,15 @@ namespace NXBasics
 	static_assert(offsetof(SArchiveState, directoryEntries) == sizeof(void*) * 3, "Unexpected directory table offset");
 	static_assert(offsetof(SArchiveState, archiveFile) == sizeof(void*) * 4, "Unexpected archive file offset");
 
+	struct ArchiveDeleter
+	{
+		void operator()(SArchiveState* archive) const noexcept;
+	};
+
+	// The file library table borrows each archive until its owner releases it.
+	using MountedArchive = std::unique_ptr<SArchiveState, ArchiveDeleter>;
+	MountedArchive MountArchive(const char* path);
+
 	struct SFileSystemPathName
 	{
 		std::uint8_t enabled;      // +0x000
@@ -50,6 +60,25 @@ namespace NXBasics
 		std::uint8_t padding[3];   // +0x105
 		std::uint32_t nameLength;  // +0x108
 		char replacementPath[260]; // +0x10C
+	};
+
+	class ScopedSystemPath
+	{
+	  public:
+		ScopedSystemPath(const char* name, const char* path);
+		~ScopedSystemPath();
+		ScopedSystemPath(const ScopedSystemPath&) = delete;
+		ScopedSystemPath& operator=(const ScopedSystemPath&) = delete;
+
+		explicit operator bool() const
+		{
+
+			return mSlot >= 0;
+		}
+
+	  private:
+		SFileSystemPathName mPrevious{ };
+		std::int32_t mSlot = -1;
 	};
 
 	struct SFileAdditionalLoadPath
@@ -63,7 +92,7 @@ namespace NXBasics
 		SFileSystemPathName systemPathNames[5];         // +0x000
 		SFileAdditionalLoadPath additionalLoadPaths[5]; // +0xA50
 		std::uint8_t padding[3];                        // +0xF69
-		void* fileLibraries[5];                         // +0xF6C
+		SArchiveState* fileLibraries[5];                // +0xF6C
 	};
 
 	static_assert(sizeof(SFileSystemPathName) == 528, "Unexpected system path record size");
@@ -135,10 +164,10 @@ namespace NXBasics
 		static std::int32_t FileSystem_SystemPathName_GetId(const char* systemPathName);
 
 		// Original function: FUN_004064e4
-		static std::int32_t FileSystem_FileLibrary_Add(void* fileLibrary);
+		static std::int32_t FileSystem_FileLibrary_Add(SArchiveState* fileLibrary);
 
 		// Original function: FUN_00406510
-		static std::int32_t FileSystem_FileLibrary_Remove(void* fileLibrary);
+		static std::int32_t FileSystem_FileLibrary_Remove(SArchiveState* fileLibrary);
 
 		// Original function: FUN_00406542
 		static bool FileSystem_Tool_GetRealFilename(const char* fileName, char* destination);

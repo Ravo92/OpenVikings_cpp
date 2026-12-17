@@ -11,8 +11,7 @@
 #include "XIniFileReader.h"
 #include "XStringArray.h"
 
-#include <objbase.h>
-#include <Windows.h>
+#include "platform/Guid.h"
 
 namespace NC2Logic
 {
@@ -163,10 +162,13 @@ namespace NC2Logic
 
 			std::strcpy(filename, root);
 			std::strcat(filename, "map.ini");
-			CFile::FileSystem_SystemPathName_Set("$maproot$", root);
+			const ScopedSystemPath mapPath("$maproot$", root);
+
+			if (!mapPath)
+				continue;
+
 			CIniFileReader reader(filename, nullptr, false, nullptr, nullptr);
 			l_CleanMapList_Update_WorkOnMap(reader, root, false, nullptr);
-			CFile::FileSystem_SystemPathName_Clear("$maproot$");
 		}
 
 		DirectoryScanner_Destroy(&scanner);
@@ -179,37 +181,23 @@ namespace NC2Logic
 			if (filename == nullptr)
 				continue;
 
-			void* archive = Runtime_AllocateWithNewHandler(sizeof(NXBasics::SArchiveState), 1);
+			const auto archive = MountArchive(filename);
 
-			if (archive != nullptr)
-				archive = Archive_Initialize(archive, filename);
+			if (!archive)
+				continue;
 
-			CFile::FileSystem_FileLibrary_Add(archive);
 			CIniFileReader reader("currentusermap\\map.ini", nullptr, false, nullptr, nullptr);
 			l_CleanMapList_Update_WorkOnMap(reader, nullptr, true, filename);
-			CFile::FileSystem_FileLibrary_Remove(archive);
-
-			if (archive != nullptr)
-			{
-				Archive_Destroy(archive);
-				Runtime_Free(archive);
-			}
-			// The INI reader is destroyed after removal and deletion of the archive.
 		}
 
 		DirectoryScanner_Destroy(&scanner);
 
-		// Original: l_IO_Load (00410CEF..00410E68) also mounts the two user campaign
-		// directories. Every c2m inside them is opened through currentusermap\map.ini,
-		// exactly like UserMaps, but the campaign id is pinned to 7 and 8 respectively
-		// (00410D67 push 7, 00410E21 push 8) so the archives belong to a campaign rather
-		// than to the free-play map list. A missing directory simply contributes nothing.
+		// User campaigns 00 and 01 override the map's own campaign with IDs 7 and 8.
 		static constexpr const char* userCampaignDirectories[] = { "datax\\usercampaigns\\campaign00", "datax\\usercampaigns\\campaign01" };
 		static_assert(sizeof(userCampaignDirectories) / sizeof(userCampaignDirectories[0]) == 2, "Two original user campaign directories");
 
 		for (std::size_t directoryIndex = 0; directoryIndex < sizeof(userCampaignDirectories) / sizeof(userCampaignDirectories[0]); ++directoryIndex)
 		{
-			// Original campaign id: 7 for campaign00, 8 for campaign01.
 			const std::uint32_t campaignId = static_cast<std::uint32_t>(7u + directoryIndex);
 			DirectoryScanner_Initialize(&scanner);
 
@@ -220,17 +208,14 @@ namespace NC2Logic
 				if (filename == nullptr)
 					continue;
 
-				void* archive = Runtime_AllocateWithNewHandler(sizeof(NXBasics::SArchiveState), 1);
+				const auto archive = MountArchive(filename);
 
-				if (archive != nullptr)
-					archive = Archive_Initialize(archive, filename);
+				if (!archive)
+					continue;
 
-				CFile::FileSystem_FileLibrary_Add(archive);
 				CIniFileReader reader("currentusermap\\map.ini", nullptr, false, nullptr, nullptr);
-				// The reader is still mounted when the entry is recorded, matching the original.
 				const bool mapRecorded = l_CleanMapList_Update_WorkOnMap(reader, nullptr, true, filename);
-				// Replace the ini-derived campaign id with the directory's fixed id.
-				// A matching GUID updates in place; apply the campaign metadata in either case.
+				// Matching GUIDs update in place. Find the entry by its archive name.
 
 				if (mapRecorded)
 				{
@@ -247,47 +232,18 @@ namespace NC2Logic
 						}
 					}
 				}
-
-				CFile::FileSystem_FileLibrary_Remove(archive);
-
-				if (archive != nullptr)
-				{
-					Archive_Destroy(archive);
-					Runtime_Free(archive);
-				}
 			}
 
 			DirectoryScanner_Destroy(&scanner);
 		}
 
-		// Remaster extension: the original only mounts .c2m archives inside the user campaign
-		// directories, so an unpacked campaign never appears. Translations and hand-edited
-		// campaigns ship as loose folders instead, in either of two layouts:
-		//   <campaignDir>\<mapName>\currentusermap\map.ini    (c2m-extracted layout)
-		//   <campaignDir>\<mapName>\map.ini                   (plain layout)
-		//
-		// The nested form is not arbitrary: an archive stores its content under a package-root
-		// folder named "currentusermap", so unpacking a c2m produces exactly that extra level.
-		// Both layouts therefore describe the same map, and the nested one is tried first.
-		//
-		// Both are registered as ordinary folder-form maps: the entry keeps an empty
-		// archiveFilename and points mapRoot at the folder holding map.ini / map.dat, which
-		// is exactly what GameIO_Cleanmap_Load expects for a root-mode map. The campaign bit
-		// is applied afterwards so the campaign screens pick the entries up.
-		//
-		// Only the immediate map folders are scanned. Recursing would collect the per-language
-		// text trees and any retained backup folders that modders keep beside the maps.
-		//
-		// Note that mapTypes gains the campaign bit but mMapTypeCounts is deliberately left
-		// alone: that table has seven slots and the campaign ids here are 7 and 8, so counting
-		// them would write past its end. The map-list grouping only reads slots 2, 4, 5 and 6.
+		// Unpacked campaigns can include a currentusermap directory. Prefer that
+		// layout and scan only immediate children to skip translations and backups.
 
 		for (std::size_t directoryIndex = 0; directoryIndex < sizeof(userCampaignDirectories) / sizeof(userCampaignDirectories[0]); ++directoryIndex)
 		{
 			const std::uint32_t campaignId = static_cast<std::uint32_t>(7u + directoryIndex);
 			char mapDirectoryPattern[260];
-			// Only the immediate map folders are considered; a deeper scan would pick up the
-			// per-language text trees and the retained backup folders.
 			NXBasics::Runtime_PrintString(mapDirectoryPattern, "%s\\", userCampaignDirectories[directoryIndex]);
 			DirectoryScanner_Initialize(&scanner);
 
@@ -302,11 +258,10 @@ namespace NC2Logic
 
 				if (length == 0)
 					continue;
-				// The scanner returns folder names with a trailing separator; normalise so the
-				// concatenations below work whether or not that separator is present.
+
 				const bool hasSeparator = mapDirectory[length - 1] == '\\';
 
-				if (length + sizeof("currentusermap\\map.ini") > 260)
+				if (length - (hasSeparator ? 1u : 0u) + sizeof("\\currentusermap\\map.ini") > 260)
 					continue;
 
 				char iniFilename[260];
@@ -315,7 +270,7 @@ namespace NC2Logic
 
 				if (hasSeparator)
 					mapRoot[length - 1] = '\0';
-				// Prefer the currentusermap layout, then fall back to the plain one.
+
 				std::strcpy(iniFilename, mapRoot);
 				std::strcat(iniFilename, "\\currentusermap\\map.ini");
 				bool usesNestedLayout = true;
@@ -329,7 +284,6 @@ namespace NC2Logic
 					if (!CFile::FileSystem_Tool_FileExists(iniFilename, true))
 						continue;
 				}
-				// mapRoot must reach map.ini and map.dat directly, so the nested layout adds one level.
 
 				if (usesNestedLayout)
 					std::strcat(mapRoot, "\\currentusermap");
@@ -337,8 +291,6 @@ namespace NC2Logic
 				bool mapRecorded;
 				{
 					CIniFileReader reader(iniFilename, nullptr, false, nullptr, nullptr);
-					// Folder maps use the existing non-archive flag as well as an empty archive
-					// name, so savegame loading and lobby selection do not try to mount an archive.
 					mapRecorded = l_CleanMapList_Update_WorkOnMap(reader, mapRoot, false, nullptr);
 				}
 
@@ -353,7 +305,7 @@ namespace NC2Logic
 						continue;
 
 					entry->campaignId = campaignId;
-					// The campaign bit, in addition to the maptype bit the ini already set.
+					// IDs 7 and 8 only fit the bitmask, outside the seven map counters.
 					entry->mapTypes |= 1u << campaignId;
 					break;
 				}
@@ -477,7 +429,7 @@ namespace NC2Logic
 					destination[capacity - 1] = '\0';
 				}
 
-				NC2Lifetime::DeleteStorable(strings);
+				delete strings;
 			}
 		}
 
@@ -509,11 +461,8 @@ namespace NC2Logic
 	// Original function: FUN_00416b2d.
 	void CCleanMapsManager::Tool_GenerateNewGuid(SCleanMapGuid* guid)
 	{
-		std::memset(guid, 0, sizeof(*guid));
-		GUID generated;
-
-		if (CoCreateGuid(&generated) == S_OK)
-			std::memcpy(guid, &generated, sizeof(*guid));
+		if (!NRemaster::Platform::GenerateGuid(guid->bytes))
+			std::memset(guid, 0, sizeof(*guid));
 	}
 
 	// Original function: FUN_00416b63.

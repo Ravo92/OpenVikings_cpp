@@ -5,23 +5,14 @@
 
 namespace NDSManager
 {
-	bool ls_WaveFile_Load(void* soundDevice, const char* fileName, void** sound, std::uint8_t** waveData);
-	void SoundDevice_Destroy(void* soundDevice);
-	std::int32_t SoundDevice_Initialize(void* soundDevice, void* window, std::uint32_t cooperativeLevel, std::uint32_t channels, std::uint32_t samplesPerSecond, std::uint32_t bitsPerSample);
-	std::int32_t SoundDevice_SetPrimaryFormat(void* soundDevice, std::uint32_t channels, std::uint32_t samplesPerSecond, std::uint32_t bitsPerSample);
-	std::int32_t Sound_CreateFromMemory(void* soundDevice, void** sound, std::uint8_t* samples, std::uint32_t sampleBytes, const void* waveFormat, std::uint32_t flags);
-	void Sound_Destroy(void* sound);
-	std::int32_t Sound_FillBuffer(void* sound, void* buffer);
-	std::int32_t Sound_RestoreBuffer(void* buffer, std::uint32_t* restored);
-	std::int32_t Sound_Play(void* sound, std::uint32_t priority, std::uint32_t flags);
-	std::int32_t Sound_SetFrequency(void* sound, std::uint32_t frequency);
-	std::int32_t Sound_SetVolumeAndPan(void* sound, std::int32_t volume, std::int32_t pan);
-	std::int32_t Sound_Stop(void* sound);
-	std::int32_t Sound_ResetPosition(void* sound);
-	std::uint32_t Sound_IsPlaying(void* sound);
-	void* Wave_Construct(void* waveContext);
-	std::int32_t Wave_Reset(void* waveContext);
-	std::int32_t Wave_Read(void* waveContext, void* destination, std::uint32_t requestedBytes, std::uint32_t* bytesRead);
+#ifdef _WIN32
+	inline constexpr bool HasSoundQualitySelection = true;
+#else
+	inline constexpr bool HasSoundQualitySelection = false;
+#endif
+
+	struct SSoundDevice;
+	struct SSoundStorage;
 
 	struct SPreloadWave
 	{
@@ -32,7 +23,7 @@ namespace NDSManager
 		std::byte padding01[3];
 		char* fileName;
 		std::uint8_t* waveData;
-		void* sound;
+		SSoundStorage* sound;
 	};
 
 	static_assert(sizeof(SPreloadWave) == (sizeof(void*) == 8 ? 32 : 16));
@@ -48,7 +39,7 @@ namespace NDSManager
 		std::byte padding01[3];
 		std::uint32_t sequence;
 		std::uint32_t identifier;
-		void* sound;
+		SSoundStorage* sound;
 		std::uint8_t* waveData;
 	};
 
@@ -105,20 +96,20 @@ namespace NDSManager
 	  private:
 		bool l_Device_Init();
 		void l_Device_Exit();
-		static std::uint32_t l_Jingle_FindIndex(const void* staticSoundData, std::uint32_t event);
+		void StartPlayback(SSoundStorage* sound, std::uint32_t repeatCount) const;
 
 		void* mWindow;
-		std::uint8_t mInitialized;
-		std::byte padding0005[3];
-		void* mSoundDevice;
-		std::int32_t mQuality;
-		std::uint32_t mMainVolume;
-		std::uint32_t mFrequencyPercent;
-		std::uint32_t mNextSequence;
-		SPreloadWave mPreloadWaves[1000];
-		SFireAndForgetWave mFireAndForgetWaves[40];
-		std::byte unknown41BC[4];
-		SVolumeTransition mVolumeTransitions[10];
+		std::uint8_t mInitialized{ };
+		std::byte padding0005[3]{ };
+		SSoundDevice* mSoundDevice{ };
+		std::int32_t mQuality{ };
+		std::uint32_t mMainVolume = 100;
+		std::uint32_t mFrequencyPercent = 100;
+		std::uint32_t mNextSequence = 1;
+		SPreloadWave mPreloadWaves[1000]{ };
+		SFireAndForgetWave mFireAndForgetWaves[40]{ };
+		std::byte unknown41BC[4]{ };
+		SVolumeTransition mVolumeTransitions[10]{ };
 	};
 
 	static_assert(sizeof(CManager) == (sizeof(void*) == 8 ? 33648 : 17152));

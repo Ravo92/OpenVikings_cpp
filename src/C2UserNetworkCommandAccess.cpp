@@ -21,7 +21,7 @@
 #include "C2WallRoadConstruction.h"
 #include "C2WallRoadPathfinder.h"
 #include "InGameGuiManager.h"
-#include "NetworkShutdown.h"
+#include "NetworkSessionAccess.h"
 #include "SwitchIdentifiers.h"
 #include "XCrtFileAccess.h"
 #include "XList.h"
@@ -419,198 +419,6 @@ namespace NC2Logic
 		}
 	}
 
-	// Original function: FUN_00411829; decoded directly from Windows PE bytes.
-	void __fastcall UserNetworkCommandManager_SendCommands(void* manager, void* /*unusedEdx*/)
-	{
-		if (gGameStaticVars.networkGame == 0)
-			return;
-
-		auto* system = reinterpret_cast<NXBasics::CListBase*>(static_cast<std::byte*>(manager) + NC2Layout::UserNetworkCommandManagerOffset::SystemQueue);
-		auto* deferred = reinterpret_cast<NXBasics::CListBase*>(static_cast<std::byte*>(manager) + NC2Layout::UserNetworkCommandManagerOffset::DeferredQueue);
-		auto* ordinary = reinterpret_cast<NXBasics::CListBase*>(static_cast<std::byte*>(manager) + NC2Layout::UserNetworkCommandManagerOffset::OrdinaryQueue);
-		auto count = ordinary->GetCount() + deferred->GetCount() + system->GetCount();
-
-		if (count > NC2Runtime::NetworkCommandLimits::PacketCommandsUnsigned)
-			count = NC2Runtime::NetworkCommandLimits::PacketCommandsUnsigned;
-
-		const auto size = count * NC2Layout::RecordSize::UserNetworkCommand + NC2Layout::RecordSize::NetworkCommandPacketHeaderUnsigned;
-		auto* packet = static_cast<std::byte*>(NXBasics::Runtime_Allocate(size));
-
-		if (packet == nullptr)
-		{
-
-			return;
-		}
-
-		std::memcpy(packet, &count, NC2Layout::RecordSize::NetworkCommandPacketHeader);
-		auto* destination = packet + NC2Layout::NetworkCommandPacketOffset::Commands;
-
-		for (std::uint32_t index = 0; index < count; ++index)
-		{
-			auto* list = ordinary;
-
-			if (deferred->GetCount() != 0)
-				list = deferred;
-
-			if (system->GetCount() != 0)
-				list = system;
-
-			void* command = list->l_Base_GetStartElement();
-			list->l_Base_RemoveElement(command);
-			std::memcpy(destination, command, NC2Layout::RecordSize::UserNetworkCommandSigned);
-			destination += NC2Layout::RecordSize::UserNetworkCommandSigned;
-			NXBasics::Runtime_Free(command);
-		}
-
-		NNetwork::SendDynamicNetworkCommands(&gDynamicNetworkData, packet, size);
-		NXBasics::Runtime_Free(packet);
-	}
-
-	// Original function: FUN_004118f6; command counts in received slots are unchecked.
-	bool __fastcall UserNetworkCommandManager_ReceiveCommands(void* manager, void* /*unusedEdx*/)
-	{
-		using namespace NC2Lifetime;
-
-		if (gGameStaticVars.networkGame == 0)
-			return true;
-
-		NNetwork::UpdateDynamicNetwork(&gDynamicNetworkData, false);
-		NNetwork::SDynamicSlot* slots = nullptr;
-		std::uint32_t slotCount = 0;
-
-		if (!NNetwork::TakeDynamicNetworkCommands(&gDynamicNetworkData, &slots, &slotCount))
-			return false;
-
-		for (std::uint32_t slot = 0; slot < slotCount; ++slot)
-		{
-			if (slots[slot].playerId == NXBasics::IntegerRange::UInt32Maximum)
-				continue;
-
-			if (slots[slot].payloadByteCount < NC2Layout::RecordSize::NetworkCommandPacketHeaderUnsigned)
-			{
-				NXBasics::Runtime_Free(slots);
-				return false;
-			}
-
-			const auto count = Read<std::uint32_t>(slots[slot].data, NC2Layout::NetworkCommandPacketOffset::Count);
-
-			if (count > (slots[slot].payloadByteCount - NC2Layout::RecordSize::NetworkCommandPacketHeaderUnsigned) / NC2Layout::RecordSize::UserNetworkCommand)
-			{
-				NXBasics::Runtime_Free(slots);
-				return false;
-			}
-
-			const auto* command = slots[slot].data + NC2Layout::NetworkCommandPacketOffset::Commands;
-
-			for (std::uint32_t index = 0; index < count; ++index, command += NC2Layout::RecordSize::UserNetworkCommandSigned)
-			{
-				// Frequency is global deterministic state; only the session host may select it.
-
-				if (Read<std::uint8_t>(command, 0) == SwitchIds::UserCommand::SetNetworkFrequency && slots[slot].playerId != NNetwork::Network_GetHostPlayerId())
-					continue;
-
-				UserNetworkCommandManager_Execute(manager, nullptr, command);
-			}
-		}
-
-		if (slots != nullptr)
-			NXBasics::Runtime_Free(slots);
-
-		std::uint32_t players[NC2Runtime::NetworkCommandLimits::Players];
-		std::uint32_t playerCount = 0;
-
-		for (std::uint32_t player = 0; player < NC2Runtime::NetworkCommandLimits::Players; ++player)
-		{
-			if (GameControl_Player_IsNetworkPlayer(gGameControl, static_cast<std::int32_t>(player)))
-				players[playerCount++] = player;
-		}
-
-		if (playerCount == 0)
-			return true;
-
-		for (std::uint32_t sample = 0; sample < NC2Runtime::NetworkCommandLimits::SamplesPerPlayer; ++sample)
-		{
-			const auto baseOffset = players[0] * NC2Layout::RecordSize::NetworkChecksumPlayerUnsigned + sample * NC2Layout::RecordSize::NetworkChecksumSampleUnsigned;
-			const auto checksum = Read<std::uint32_t>(manager, baseOffset);
-			const auto tick = Read<std::uint32_t>(manager, baseOffset + NC2Layout::NetworkChecksumSampleOffset::Tick);
-
-			if (checksum == 0)
-				continue;
-
-			std::uint32_t matched = 1;
-			std::uint32_t selectedTick = NXBasics::IntegerRange::UInt32Maximum;
-
-			for (std::uint32_t player = 1; player < playerCount; ++player)
-			{
-				for (std::uint32_t otherSample = 0; otherSample < NC2Runtime::NetworkCommandLimits::SamplesPerPlayer; ++otherSample)
-				{
-					const auto offset = players[player] * NC2Layout::RecordSize::NetworkChecksumPlayerUnsigned + otherSample * NC2Layout::RecordSize::NetworkChecksumSampleUnsigned;
-					const auto otherChecksum = Read<std::uint32_t>(manager, offset);
-					const auto otherTick = Read<std::uint32_t>(manager, offset + NC2Layout::NetworkChecksumSampleOffset::Tick);
-
-					if (otherChecksum == 0 || otherTick != tick)
-						continue;
-
-					if (otherChecksum == checksum)
-					{
-						++matched;
-					}
-					else
-					{
-						NNetwork::GetDynamicNetworkLocalPlayerId(&gDynamicNetworkData);
-						C2Debug_WarningBoxV("Checksums do not match!\n\nReceived checksums:\n\nSlot %d: %8.8x - Gametick %d\nSlot %d: %8.8x - Gametick %d", players[0], checksum, tick, players[player], otherChecksum, otherTick);
-						selectedTick = tick;
-					}
-				}
-			}
-			// Duplicate records count independently, as in the Windows loop.
-
-			if (matched == playerCount)
-			{
-				selectedTick = tick;
-				Write(manager, NC2Layout::UserNetworkCommandManagerOffset::LastVerifiedTick, tick);
-			}
-
-			if (selectedTick != NXBasics::IntegerRange::UInt32Maximum)
-			{
-				for (std::uint32_t player = 0; player < playerCount; ++player)
-				{
-					for (std::uint32_t otherSample = 0; otherSample < NC2Runtime::NetworkCommandLimits::SamplesPerPlayer; ++otherSample)
-					{
-						const auto offset = players[player] * NC2Layout::RecordSize::NetworkChecksumPlayerUnsigned + otherSample * NC2Layout::RecordSize::NetworkChecksumSampleUnsigned;
-
-						if (Read<std::uint32_t>(manager, offset) != 0 && Read<std::uint32_t>(manager, offset + NC2Layout::NetworkChecksumSampleOffset::Tick) == selectedTick)
-							std::memset(static_cast<std::byte*>(manager) + offset, 0, NC2Layout::RecordSize::NetworkChecksumSample);
-					}
-				}
-			}
-		}
-
-		const auto currentTick = gGameTime.tick;
-
-		if (currentTick > NC2Runtime::NetworkCommandLimits::ChecksumExpiryTicks)
-		{
-			for (std::uint32_t player = 0; player < playerCount; ++player)
-			{
-				for (std::uint32_t sample = 0; sample < NC2Runtime::NetworkCommandLimits::SamplesPerPlayer; ++sample)
-				{
-					const auto offset = players[player] * NC2Layout::RecordSize::NetworkChecksumPlayerUnsigned + sample * NC2Layout::RecordSize::NetworkChecksumSampleUnsigned;
-					const auto tick = Read<std::uint32_t>(manager, offset + NC2Layout::NetworkChecksumSampleOffset::Tick);
-
-					if (Read<std::uint32_t>(manager, offset) == 0 || tick >= currentTick - NC2Runtime::NetworkCommandLimits::ChecksumExpiryTicksUnsigned)
-						continue;
-
-					char message[300];
-					NXBasics::Runtime_PrintString(message, ">> NET: TOO OLD CHECKSUM! (%d-%d)", players[player], tick / NC2Runtime::NetworkCommandLimits::TicksPerSecondUnsigned);
-					NC2LogicExternals::External_Misc_SendToUserStringMessage(message, false);
-					std::memset(static_cast<std::byte*>(manager) + offset, 0, NC2Layout::RecordSize::NetworkChecksumSample);
-				}
-			}
-		}
-
-		return true;
-	}
-
 	// Original function: FUN_00410f00; Windows receives a manager in ECX.
 	void __fastcall UserNetworkCommandManager_AddCommand(void* manager, void* /*unusedEdx*/, const void* command, bool systemCommand, bool deferred)
 	{
@@ -623,7 +431,7 @@ namespace NC2Logic
 			return;
 		}
 
-		if (gGameStaticVars.networkWait != 0 && !systemCommand)
+		if (!NNetwork::HasTransport || (gGameStaticVars.networkWait != 0 && !systemCommand))
 			return;
 
 		const auto offset = systemCommand ? NC2Layout::UserNetworkCommandManagerOffset::SystemQueueUnsigned : deferred ? NC2Layout::UserNetworkCommandManagerOffset::DeferredQueueUnsigned

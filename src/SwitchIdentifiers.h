@@ -1828,19 +1828,6 @@ namespace SwitchIds
 		inline constexpr auto Conversion = 7;
 	}
 
-	namespace ProgramState
-	{
-		inline constexpr auto TitleScreenShutDown = 6;
-
-		inline constexpr auto TitleScreenStartUp = 4;
-
-		inline constexpr auto TitleScreen = 5;
-		inline constexpr auto MainMenu = 8;
-		inline constexpr auto Game = 11;
-		inline constexpr auto GameAlternate = 12;
-		inline constexpr auto PreIngameFmv = 15;
-	}
-
 	namespace SavegameChunk
 	{
 		inline constexpr auto GameAssistant = 0x7832616D;

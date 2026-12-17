@@ -2094,7 +2094,7 @@ index a607898..8fbb783 100644
 +	return DmResult_FILE_CORRUPT;
 +}
 diff --git a/src/util/Tsf.c b/src/util/Tsf.c
-index 26c0029..156d3be 100644
+index 26c0029..7b8add7 100644
 --- a/src/util/Tsf.c
 +++ b/src/util/Tsf.c
 @@ -3,6 +3,7 @@
@@ -2141,6 +2141,23 @@ index 26c0029..156d3be 100644
  
  		sample_headers[i].start = (uint32_t) sample_offset;
  		sample_headers[i].startLoop = (uint32_t) sample_offset;
+@@ -408,12 +418,12 @@ static DmResult Dm_createHydraSkeleton(DmDls* dls, struct tsf_hydra* res) {
+ 
+ 	res->ibags = Dm_alloc(sizeof(struct tsf_hydra_ibag) * res->ibagNum);
+ 
+-	// 7. Calculate the number of sample headers required and allocate them
+-	res->shdrNum = dls->wave_table_size + 1; // One for the sentinel
+-	res->shdrs = Dm_alloc(sizeof(struct tsf_hydra_shdr) * res->shdrNum);
++	// Dm_createHydraSamplesForDls allocates the headers alongside the PCM.
++	res->shdrNum = 0;
++	res->shdrs = NULL;
+ 
+ 	bool ok =
+-	    res->phdrs && res->pbags && res->pgens && res->pmods && res->insts && res->ibags && res->shdrNum;
++	    res->phdrs && res->pbags && res->pgens && res->pmods && res->insts && res->ibags;
+ 	return ok ? DmResult_SUCCESS : DmResult_MEMORY_EXHAUSTED;
+ }
+ 
 @@ -446,11 +456,11 @@ static DmResult Dm_createHydra(DmDls* dls, struct tsf_hydra* hydra, float** pcm,
  	uint32_t ibag_ndx = 0;
  	for (size_t i = 0; i < dls->instrument_count; ++i) {

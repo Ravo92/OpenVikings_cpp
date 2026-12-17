@@ -11,48 +11,31 @@
 #include "C2StringIO.h"
 #include "GameProfile.h"
 #include "GuiToolsBase.h"
-#include "HardwareSpriteRenderer.h"
+#include "render/SpriteSubmission.h"
 #include "MasterPropertyManager.h"
 #include "XBasicTypes.h"
 #include "XBitmap.h"
+#include "XBobManager.h"
 #include "XBobRendering.h"
 #include "XCrtFileAccess.h"
 #include "XFontMetrics.h"
 #include "XUnicodeFont.h"
 #include "XTextEncoding.h"
 #include "XGuiDesktop.h"
+#include "XMMouseManager.h"
 #include "XPaletteAccess.h"
 #include "XPicture.h"
 #include "XPictureAccess.h"
 #include "XStorableIO.h"
 #include "XStringArray.h"
 
-#include <windows.h>
+#include "platform/Clock.h"
 
 #include <cstdarg>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-
-namespace
-{
-	void DestroyGuiStorableResource(void* object)
-	{
-		if (object == nullptr)
-		{
-
-			return;
-		}
-
-		// Original deleting-destructor slot: +0x0C, deletion flag 1.
-		using TDeletingDestructor = void*(__thiscall*)(void*, unsigned int);
-
-		TDeletingDestructor* methods;
-		std::memcpy(&methods, object, sizeof(methods));
-		methods[3](object, 1u);
-	}
-}
 
 namespace NC2GuiToolsBase
 {
@@ -113,6 +96,26 @@ namespace NC2GuiToolsBase
 		{
 			NXBasics::BobManager_PrintBob(resources.windowBobManager, icon, bitmap, x, y, resources.backgroundPalette);
 		}
+	}
+
+	void DrawTool_DrawSoftwareCursor(NXBasics::CBitmap* bitmap, std::int32_t x, std::int32_t y)
+	{
+		const auto* mouse = NXSysMouseManager::CMouseManager::sTheObjectPtr;
+		// The first query may replace the callback. Both original GUI paths query it again.
+		mouse->IsPositionOverridden();
+		auto graphic = SwitchIds::SoftwareMouseGraphic::NormalUnsigned;
+
+		if (mouse->IsPositionOverridden())
+		{
+			graphic = SwitchIds::SoftwareMouseGraphic::PositionOverrideUnsigned;
+		}
+		else if (mouse->IsLeftButtonDown())
+		{
+			graphic = SwitchIds::SoftwareMouseGraphic::LeftButtonDownUnsigned;
+		}
+
+		const auto& resources = CGuiBaseDataManager::mStaticVars.resources;
+		NXBasics::BobManager_PrintBob(resources.windowBobManager, graphic, bitmap, x, y, resources.iconsLeftPalette);
 	}
 
 	// Original function: FUN_004e2376.
@@ -208,7 +211,7 @@ namespace NC2GuiToolsBase
 		const std::uint32_t edgeId = mode == 1 ? 5u : 13u;
 
 		{
-			const NRemaster::Rendering::CSpritePass edges(bitmap, false);
+			[[maybe_unused]] const auto edges = NRemaster::Rendering::BeginSpritePass(bitmap, false);
 			std::uint32_t position = 0;
 
 			while (signedValue(position) < bitmap->GetRectangle().width)
@@ -264,7 +267,7 @@ namespace NC2GuiToolsBase
 			cornerId = 21;
 		}
 
-		const NRemaster::Rendering::CSpritePass corners(destination, false);
+		[[maybe_unused]] const auto corners = NRemaster::Rendering::BeginSpritePass(destination, false);
 		NXBasics::BobManager_PrintBobUsingTransparency(bobManager, cornerId, destination, signedValue(sourceX), signedValue(sourceY), cornerPalette);
 
 		std::uint32_t right = sourceX + static_cast<std::uint32_t>(bitmap->GetRectangle().width) - 1u;
@@ -525,7 +528,7 @@ namespace NC2GuiToolsBase
 
 							if (graphicId != NXBasics::IntegerRange::UInt32Maximum)
 							{
-								const std::uint32_t frame = ::timeGetTime() / 83u;
+								const std::uint32_t frame = NRemaster::Platform::Milliseconds() / 83u;
 								NC2E2::EngineGraphic_Draw(graphicId, static_cast<std::uint32_t>(variant), bitmap, signedValue(currentX + 12u), signedValue(currentY + 8u), frame, 256, -1, true);
 								currentX += 24u;
 							}
@@ -606,7 +609,7 @@ namespace NC2GuiToolsBase
 
 			if (NXBasics::Font_TryLegacyText(font, run.c_str(), legacy))
 			{
-				const NRemaster::Rendering::CSpritePass glyphs(bitmap, false);
+				[[maybe_unused]] const auto glyphs = NRemaster::Rendering::BeginSpritePass(bitmap, false);
 
 				for (const auto byte : legacy)
 				{
@@ -673,7 +676,7 @@ namespace NC2GuiToolsBase
 
 		for (std::size_t index = 0; index < kGuiStringTableCapacity; ++index)
 		{
-			DestroyGuiStorableResource(mStaticVars.stringArrays[index]);
+			delete mStaticVars.stringArrays[index];
 			mStaticVars.stringArrays[index] = nullptr;
 		}
 
@@ -921,23 +924,23 @@ namespace NC2GuiToolsBase
 
 		auto& resources = mStaticVars.resources;
 
-		DestroyGuiStorableResource(resources.contextPalette);
-		DestroyGuiStorableResource(resources.iconsLeftPalette);
-		DestroyGuiStorableResource(resources.disabledBarPalette);
-		DestroyGuiStorableResource(resources.standardBarPalette);
-		DestroyGuiStorableResource(resources.hitpointsBarPalette);
-		DestroyGuiStorableResource(resources.papyrusPalette);
-		DestroyGuiStorableResource(resources.backgroundPalette);
-		DestroyGuiStorableResource(resources.framePalette);
-		DestroyGuiStorableResource(resources.windowBobManager);
-		DestroyGuiStorableResource(resources.fontDarkPalette);
-		DestroyGuiStorableResource(resources.fontRedPalette);
-		DestroyGuiStorableResource(resources.fontDimmedPalette);
-		DestroyGuiStorableResource(resources.fontWhitePalette);
-		DestroyGuiStorableResource(resources.fontDebug);
-		DestroyGuiStorableResource(resources.font12);
-		DestroyGuiStorableResource(resources.font10);
-		DestroyGuiStorableResource(resources.font08);
+		delete resources.contextPalette;
+		delete resources.iconsLeftPalette;
+		delete resources.disabledBarPalette;
+		delete resources.standardBarPalette;
+		delete resources.hitpointsBarPalette;
+		delete resources.papyrusPalette;
+		delete resources.backgroundPalette;
+		delete resources.framePalette;
+		delete resources.windowBobManager;
+		delete resources.fontDarkPalette;
+		delete resources.fontRedPalette;
+		delete resources.fontDimmedPalette;
+		delete resources.fontWhitePalette;
+		delete resources.fontDebug;
+		delete resources.font12;
+		delete resources.font10;
+		delete resources.font08;
 
 		// The original clears only the permanent 0x44-byte resource block here.
 		resources = { };
@@ -951,8 +954,7 @@ namespace NC2GuiToolsBase
 
 		auto* desktopBitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
 
-		std::int32_t depth;
-		std::memcpy(&depth, reinterpret_cast<const std::byte*>(desktopBitmap) + NXBasics::BitmapOffset::Depth, sizeof(depth));
+		const auto depth = desktopBitmap->GetDepth();
 
 		const auto loadBitmap = [depth](const char* fileName, NXBasics::CBitmap*& destination)
 		{
@@ -1007,11 +1009,11 @@ namespace NC2GuiToolsBase
 			return;
 		}
 
-		DestroyGuiStorableResource(dynamic.headlineBackground);
-		DestroyGuiStorableResource(dynamic.highlightedButton);
-		DestroyGuiStorableResource(dynamic.selectedBackground);
-		DestroyGuiStorableResource(dynamic.buttonBackground);
-		DestroyGuiStorableResource(dynamic.background);
+		delete dynamic.headlineBackground;
+		delete dynamic.highlightedButton;
+		delete dynamic.selectedBackground;
+		delete dynamic.buttonBackground;
+		delete dynamic.background;
 
 		dynamic = { };
 	}

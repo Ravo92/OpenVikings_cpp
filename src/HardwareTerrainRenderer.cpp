@@ -365,7 +365,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			{
 				const auto* image = entry->bitmap;
 
-				if (image != nullptr && image->GetUnclippedPixelPtr(0, 0) == source && image->GetRectangle().width == 256 && image->GetRectangle().height == 256 && NC2Lifetime::Read<std::uint32_t>(image, NXBasics::BitmapOffset::RowByteCount) == 256)
+				if (image != nullptr && image->GetStorageAddress() == source && image->GetRectangle().width == 256 && image->GetRectangle().height == 256 && image->GetRowByteCount() == 256)
 					return true;
 			}
 
@@ -546,7 +546,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 	{
 		const auto& rectangle = bitmap->GetRectangle();
 
-		if (mState->disabled || !bitmaps.IsUsable() || mState->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || rectangle.width > 16384 || rectangle.height > 16384 || NC2Lifetime::Read<UINT>(bitmap, NXBasics::BitmapOffset::BytesPerPixel) != 4 || NC2Lifetime::Read<const void*>(bitmap, NXBasics::BitmapOffset::TrueColorMemory) == nullptr)
+		if (mState->disabled || !bitmaps.IsUsable() || mState->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || rectangle.width > 16384 || rectangle.height > 16384 || bitmap->GetDepth() != 2 || bitmap->GetBytesPerPixel() != 4 || bitmap->GetStorageAddress() == nullptr)
 			return false;
 
 		mState->bitmap = bitmap;

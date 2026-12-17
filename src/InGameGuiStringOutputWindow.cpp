@@ -18,7 +18,7 @@
 #include "XStringArray.h"
 #include "XPalette.h"
 
-#include <Windows.h>
+#include "platform/Clock.h"
 
 // Shared graphic-button/clock construction, base-window destruction and framing.
 
@@ -180,7 +180,7 @@ namespace NC2InGameGuiMiscWindows
 		{
 			bitmap->Text_Print(font, FontColour255(resources.fontWhitePalette), 4, y, ">");
 			bitmap->Text_Print(font, FontColour255(resources.fontWhitePalette), 14, y, input->GetString());
-			const auto shade = static_cast<std::uint8_t>(((timeGetTime() / 200u) & 1u) != 0 ? 255 : 100);
+			const auto shade = static_cast<std::uint8_t>(((NRemaster::Platform::Milliseconds() / 200u) & 1u) != 0 ? 255 : 100);
 			const NXBasics::SColorRGB cursorColour(shade, shade, shade);
 			const auto cursorX = NXBasics::Runtime_TimeSigned32(input->GetCursorPixelPosition(font) + 14u);
 			bitmap->Draw_VerticalLine(cursorX, static_cast<std::uint32_t>(y) + 2u, 10, cursorColour);

@@ -12,7 +12,7 @@
 #include "XCrtFileAccess.h"
 #include "XNumericConstants.h"
 
-#include <windows.h>
+#include "platform/Clock.h"
 
 #include <cstdarg>
 #include <cstddef>
@@ -313,7 +313,7 @@ namespace NC2E2
 			frameValue = NC2Logic::gGameTime.tick + animationValue;
 
 			if (gE2ParticelGeneratorStorage.useRealTimeAnimationClock != 0)
-				frameValue = ::timeGetTime() / 83u + animationValue;
+				frameValue = NRemaster::Platform::Milliseconds() / 83u + animationValue;
 		}
 
 		const std::uint32_t frameIndex = frameValue % frameCount;

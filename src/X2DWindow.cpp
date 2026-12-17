@@ -9,8 +9,9 @@
 
 namespace NXSys2DApp
 {
-	// Remaster replacement for Windows 0047B524: Unicode, DPI-aware, nonexclusive HWND.
-	CWindow::CWindow(HINSTANCE instance, int showCommand, std::int32_t width, std::int32_t height, std::int32_t depth, bool fullscreen) : mWindowHandle(nullptr), mApplicationActive(false), mWindowActive(false), mInitialized(false), mMouseCaptureSuspended(false), mDisplay(nullptr), mInstance(instance), mShowCommand(showCommand)
+	// Original function: FUN_0047b524
+	CWindow::CWindow(const SApplicationControl& control)
+	    : mWindowHandle(nullptr), mApplicationActive(false), mWindowActive(false), mInitialized(false), mMouseCaptureSuspended(false), mDisplay(nullptr), mInstance(control.instance), mShowCommand(control.showCommand)
 	{
 		static_assert(offsetof(CWindow, mDisplay) == (sizeof(void*) == 8 ? 0x10 : 0x08));
 		static_assert(offsetof(CWindow, mInstance) == (sizeof(void*) == 8 ? 0x18 : 0x0C));
@@ -19,7 +20,7 @@ namespace NXSys2DApp
 		if (allocation == nullptr)
 			return;
 
-		mDisplay = ::new (allocation) CDisplay(fullscreen);
+		mDisplay = ::new (allocation) CDisplay(control.fullscreen);
 		WNDCLASSEXW windowClass{ sizeof(windowClass) };
 		windowClass.lpfnWndProc = &CWindow::WindowProcedure;
 		windowClass.hInstance = mInstance;
@@ -35,13 +36,13 @@ namespace NXSys2DApp
 
 		if (!GetMonitorInfoW(MonitorFromPoint(primaryMonitorPoint, MONITOR_DEFAULTTOPRIMARY), &monitor))
 			return;
-		// Remaster: keep the hidden main window eligible for the taskbar on first show.
+		// WS_EX_APPWINDOW keeps the initially hidden window on the taskbar after its first show.
 		mWindowHandle = CreateWindowExW(WS_EX_APPWINDOW, WindowClassName, L"OpenVikings", WS_POPUP, monitor.rcMonitor.left, monitor.rcMonitor.top, monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top, nullptr, nullptr, mInstance, this);
 
 		if (mWindowHandle == nullptr)
 			return;
 
-		if (!mDisplay->StartUp(mWindowHandle, width, height, depth))
+		if (!mDisplay->StartUp(mWindowHandle, control.screenWidth, control.screenHeight, control.screenDepth))
 		{
 			MessageBoxW(mWindowHandle, L"Could not initialize Direct3D 11 / DXGI presentation.", L"OpenVikings", MB_OK | MB_ICONERROR);
 
@@ -165,13 +166,13 @@ namespace NXSys2DApp
 				mMouseCaptureSuspended = false;
 
 				if (mouse != nullptr)
-					mouse->ResetWindowsMouseState();
+					mouse->ResetMouseState();
 
 				return 0;
 			case WM_MOVE:
 			case WM_SIZE:
 				if (mouse != nullptr)
-					mouse->ResetWindowsMouseState();
+					mouse->ResetMouseState();
 
 				return 0;
 			case WM_DISPLAYCHANGE:
@@ -179,7 +180,7 @@ namespace NXSys2DApp
 					mDisplay->UpdateWindowPlacement();
 
 				if (mouse != nullptr)
-					mouse->ResetWindowsMouseState();
+					mouse->ResetMouseState();
 
 				return 0;
 			case WM_DPICHANGED:
@@ -194,7 +195,7 @@ namespace NXSys2DApp
 				}
 
 				if (mouse != nullptr)
-					mouse->ResetWindowsMouseState();
+					mouse->ResetMouseState();
 
 				return 0;
 			case WM_ERASEBKGND:
@@ -216,7 +217,7 @@ namespace NXSys2DApp
 
 				if (mouse != nullptr)
 				{
-					mouse->ResetWindowsMouseState();
+					mouse->ResetMouseState();
 				}
 				else
 				{
@@ -275,14 +276,8 @@ namespace NXSys2DApp
 	}
 
 	// Kept for callers that show modal dialogs; DXGI never owns the desktop.
-	void CWindow::FlipToGDISurface()
+	void CWindow::ReleaseCursorForDialog()
 	{
 		ClipCursor(nullptr);
-	}
-
-	void CWindow::ToggleFullscreen()
-	{
-		if (mDisplay != nullptr)
-			mDisplay->ToggleFullscreen();
 	}
 }

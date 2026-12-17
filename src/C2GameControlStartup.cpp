@@ -347,7 +347,7 @@ namespace NC2Logic
 			Write<std::uint32_t>(gameControl, NC2Layout::GameControlPlayerOffset::ColorId, 0);
 		}
 
-		const auto startupMode = Read<std::uint32_t>(&gGameControlStartupData, NC2Layout::GameControlStartupOffset::Mode);
+		const auto startupMode = gGameControlStartupData.mMode;
 
 		if (startupMode == SwitchIds::GameStartupMode::SingleMap && reader != nullptr && reader->SearchGroup("misc_maptype") && reader->SearchCommand("maptype") && reader->GetInt() == SwitchIds::GameMapType::Multiplayer)
 		{
@@ -369,19 +369,20 @@ namespace NC2Logic
 				for (std::uint32_t player = 0; player < NC2Runtime::GameControlLimits::Players; ++player)
 				{
 					auto* data = PlayerData(gameControl, player);
-					const auto type = Read<std::uint32_t>(&gGameControlStartupData, NC2Layout::GameControlStartupOffset::FirstPlayerTypeUnsigned + player * NC2Layout::RecordSize::GameControlStartupPlayerUnsigned);
+					const auto& selection = gGameControlStartupData.mPlayers[player];
+					const auto type = selection.type;
 					Write(data, NC2Layout::GameControlPlayerOffset::Type, type);
 
 					if ((type == 2 && startupMode == SwitchIds::GameStartupMode::MultiplayerMap) || ((type == 1 || type == 2) && startupMode == SwitchIds::GameStartupMode::SkirmishMap))
 						Write(data, NC2Layout::GameControlPlayerOffset::TribeType, NRemaster::GameSetup::Startup::ResolveStartupTribe(player, Read<std::uint32_t>(data, NC2Layout::GameControlPlayerOffset::TribeType)));
 
-					Write(data, NC2Layout::GameControlPlayerOffset::ColorId, Read<std::uint32_t>(&gGameControlStartupData, NC2Layout::GameControlStartupOffset::FirstPlayerColorUnsigned + player * NC2Layout::RecordSize::GameControlStartupPlayerUnsigned));
-					Write(data, NC2Layout::GameControlPlayerOffset::NetworkPlayerId, Read<std::uint32_t>(&gGameControlStartupData, NC2Layout::GameControlStartupOffset::FirstPlayerNetworkIdUnsigned + player * NC2Layout::RecordSize::GameControlStartupPlayerUnsigned));
+					Write(data, NC2Layout::GameControlPlayerOffset::ColorId, selection.colorId);
+					Write(data, NC2Layout::GameControlPlayerOffset::NetworkPlayerId, selection.networkPlayerId);
 					Write<std::uint8_t>(data, NC2Layout::GameControlPlayerOffset::ActiveFlag, type == 1 || type == 2);
 				}
 			}
 
-			Write(gameControl, NC2Layout::GameControlOffset::DifficultyLevel, Read<std::uint32_t>(&gGameControlStartupData, NC2Layout::GameControlStartupOffset::DifficultyLevel));
+			Write(gameControl, NC2Layout::GameControlOffset::DifficultyLevel, gGameControlStartupData.mDifficultyLevel);
 		}
 
 		if (runtime.pathfinderLimitOverridePending != 0)

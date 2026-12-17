@@ -1,11 +1,16 @@
 #include "X2DApplication.h"
 #include "XMKeyManager.h"
 #include "XMMouseManager.h"
+#include "XMMessageDialogs.h"
+#include "XNumericConstants.h"
+#include "XSystemManager.h"
 
 #include <Windows.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <cwchar>
 
 namespace NXSys2DApp
 {
@@ -13,6 +18,133 @@ namespace NXSys2DApp
 	{
 		wchar_t pendingHighSurrogate = 0;
 		bool composingText = false;
+
+		NXSysKeyManager::CKeyManager* KeysForEvent()
+		{
+			auto* keys = NXSysKeyManager::CKeyManager::sTheObjectPtr;
+
+			if (keys)
+			{
+				keys->SetModifiers((::GetAsyncKeyState(VK_SHIFT) & NXBasics::BitMask::Bit15Signed) != 0, (::GetAsyncKeyState(VK_CONTROL) & NXBasics::BitMask::Bit15Signed) != 0);
+			}
+
+			return keys;
+		}
+	}
+
+	bool CApplication::IsVirtualKeyPressed(std::uint32_t key) const
+	{
+
+		return IsApplicationActive() && (::GetKeyState(static_cast<int>(key)) & NXBasics::BitMask::Bit15Signed) != 0;
+	}
+
+	// Original function: FUN_004db3a5. Convert only complete characters that fit.
+	bool CApplication::CopyClipboardText(char* destination, std::size_t capacity)
+	{
+		if (!destination || capacity == 0)
+			return false;
+
+		destination[0] = 0;
+
+		if (!::OpenClipboard(nullptr))
+			return false;
+
+		const HANDLE handle = ::GetClipboardData(CF_UNICODETEXT);
+		const auto units = handle ? ::GlobalSize(handle) / sizeof(wchar_t) : 0;
+		const auto* text = units ? static_cast<const wchar_t*>(::GlobalLock(handle)) : nullptr;
+
+		if (text)
+		{
+			// A malformed clipboard block may lack its required terminator.
+			const auto* end = std::wmemchr(text, 0, units);
+			std::size_t written = 0;
+
+			while (end && text != end && written < capacity - 1)
+			{
+				const int count = IS_HIGH_SURROGATE(*text) && end - text >= 2 ? 2 : 1;
+				char bytes[4];
+				const int size = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, count, bytes, sizeof(bytes), nullptr, nullptr);
+
+				if (!size || static_cast<std::size_t>(size) > capacity - 1 - written)
+					break;
+
+				std::memcpy(destination + written, bytes, size);
+				written += size;
+				text += count;
+			}
+
+			destination[written] = 0;
+			::GlobalUnlock(handle);
+		}
+
+		::CloseClipboard();
+
+		return destination[0] != 0;
+	}
+
+	bool CApplication::InitializePlatform()
+	{
+		static_assert(offsetof(SApplicationControl, screenWidth) == (sizeof(void*) == 8 ? 0x20 : 0x14));
+		static_assert(offsetof(SApplicationControl, fullscreenToggle) == (sizeof(void*) == 8 ? 0x44 : 0x38));
+		static_assert(offsetof(SApplicationControl, fullscreenToggledCallback) == (sizeof(void*) == 8 ? 0x48 : 0x3C));
+		static_assert(offsetof(SApplicationControl, windowMessageCallback) == (sizeof(void*) == 8 ? 0x58 : 0x44));
+		static_assert(offsetof(CApplication, mWindow) == (sizeof(void*) == 8 ? 0x68 : 0x4C));
+		static_assert(offsetof(CApplication, mMouseWheelMessage) == (sizeof(void*) == 8 ? 0x70 : 0x50));
+		static_assert(offsetof(CApplication, mDisplayModeData) == (sizeof(void*) == 8 ? 0x7C : 0x5C));
+
+		NXBasics::CXBSystemManager::sFatalErrorFunctionPtr = NXSysMisc::XWS_AbortBox;
+		NXBasics::CXBSystemManager::sWarningErrorFunctionPtr = NXSysMisc::XWS_WarningBox;
+		NXBasics::CXBSystemManager::sAssertFunctionPtr = NXSysMisc::XWS_AssertBox;
+
+		mMouseWheelMessage = RegisterWindowMessageA("MSWHEEL_ROLLMSG");
+
+		return true;
+	}
+
+	void CApplication::ShutdownPlatform()
+	{
+		NXBasics::CXBSystemManager::sWarningErrorFunctionPtr = nullptr;
+		NXBasics::CXBSystemManager::sFatalErrorFunctionPtr = nullptr;
+		NXBasics::CXBSystemManager::sAssertFunctionPtr = nullptr;
+	}
+
+	void CApplication::ResetPlatformInput()
+	{
+		pendingHighSurrogate = 0;
+		composingText = false;
+	}
+
+	void CApplication::RequestClose()
+	{
+		PostMessageA(GetWindowHandle(), WM_CLOSE, 0, 0);
+	}
+
+	SDisplayMode CApplication::QueryDesktopMode()
+	{
+		HDC context = GetDC(nullptr);
+
+		if (!context)
+			return { };
+
+		const SDisplayMode mode{
+			static_cast<std::uint32_t>(GetDeviceCaps(context, HORZRES)),
+			static_cast<std::uint32_t>(GetDeviceCaps(context, VERTRES)),
+			static_cast<std::uint32_t>(GetDeviceCaps(context, BITSPIXEL))
+		};
+		ReleaseDC(nullptr, context);
+
+		return mode;
+	}
+
+	void CApplication::CollectDisplayModes()
+	{
+		DEVMODEW mode{ };
+		mode.dmSize = sizeof(mode);
+
+		for (DWORD index = 0; EnumDisplaySettingsW(nullptr, index, &mode); ++index)
+		{
+			AddDisplayMode(mode.dmPelsWidth, mode.dmPelsHeight);
+		}
 	}
 
 	// Original function: FUN_004799d8
@@ -90,7 +222,7 @@ namespace NXSys2DApp
 				if (composingText || wParam == VK_PROCESSKEY)
 					break;
 
-				auto* keyManager = NXSysKeyManager::CKeyManager::sTheObjectPtr;
+				auto* keyManager = KeysForEvent();
 
 				if (keyManager != nullptr)
 				{
@@ -115,14 +247,14 @@ namespace NXSys2DApp
 
 				pendingHighSurrogate = 0;
 
-				if (auto* keys = NXSysKeyManager::CKeyManager::sTheObjectPtr)
+				if (auto* keys = KeysForEvent())
 					keys->PushTextCharacter(static_cast<std::uint32_t>(wParam));
 
 				return 0;
 
 			case WM_CHAR:
 			{
-				auto* keyManager = NXSysKeyManager::CKeyManager::sTheObjectPtr;
+				auto* keyManager = KeysForEvent();
 
 				if (keyManager != nullptr)
 				{
@@ -161,7 +293,7 @@ namespace NXSys2DApp
 					break;
 				}
 
-				auto* keyManager = NXSysKeyManager::CKeyManager::sTheObjectPtr;
+				auto* keyManager = KeysForEvent();
 
 				if (keyManager != nullptr)
 				{

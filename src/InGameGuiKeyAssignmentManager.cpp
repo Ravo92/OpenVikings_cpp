@@ -3,9 +3,7 @@
 #include "InGameGuiKeyAssignmentManager.h"
 #include "X2DApplication.h"
 #include "XMKeyManager.h"
-#include "XNumericConstants.h"
 #include <cstring>
-#include <windows.h>
 
 namespace NC2InGameGuiKeyAssignmentManager
 {
@@ -169,7 +167,9 @@ namespace NC2InGameGuiKeyAssignmentManager
 	// Original function: FUN_004a3e03.
 	bool CKeyAssignmentManager::CheckDirectKeyVirtualOnly(std::int32_t assignment) const
 	{
-		if (!NXSys2DApp::CApplication::sTheObjectPtr->IsApplicationActive() || assignment >= 71)
+		const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
+
+		if (!application || assignment < 0 || assignment >= 71)
 			return false;
 
 		const auto offset = static_cast<std::uint32_t>(assignment) * NC2Layout::RecordSize::KeyAssignmentUnsigned;
@@ -181,7 +181,7 @@ namespace NC2InGameGuiKeyAssignmentManager
 		{
 			const auto key = Read<std::uint32_t>(mStorage, offset + NC2Layout::KeyAssignmentViewOffset::FirstVirtualKeyUnsigned + static_cast<std::uint32_t>(index) * NC2Layout::RecordSize::KeyBindingUnsigned);
 
-			if (key != 0 && (GetKeyState(static_cast<int>(key)) & NXBasics::BitMask::Bit15Signed) != 0)
+			if (key != 0 && application->IsVirtualKeyPressed(key))
 				return true;
 		}
 

@@ -28,6 +28,15 @@ namespace NXBasics
 		l_MakeAllColorsBlack();
 	}
 
+	SColorRGB CPalette::GetColor(std::uint8_t index) const noexcept
+	{
+		const auto& entry = mColors[index];
+		SColorRGB color(entry[2], entry[1], entry[0]);
+		color.reserved = entry[3];
+
+		return color;
+	}
+
 	// Original function: FUN_0040fbbb; fourth bytes survive; caches are invalidated.
 	void CPalette::l_MakeAllColorsBlack()
 	{

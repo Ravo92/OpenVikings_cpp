@@ -7,7 +7,7 @@
 #include "XNumericConstants.h"
 
 #include <cstring>
-#include <Windows.h>
+#include "platform/Clock.h"
 
 namespace NC2InGameGuiOverviewDisplay
 {
@@ -314,7 +314,7 @@ namespace NC2InGameGuiOverviewDisplay
 
 		Overview_Write(element, offsetof(SOverviewElementStorage, state.flagsAndMarkers) + 60 + selected * 12u, markerType);
 		Overview_Write(element, offsetof(SOverviewElementStorage, state.flagsAndMarkers) + 64 + selected * 12u, *packedMapPoint);
-		Overview_Write<std::uint32_t>(element, offsetof(SOverviewElementStorage, state.flagsAndMarkers) + 56 + selected * 12u, timeGetTime());
+		Overview_Write<std::uint32_t>(element, offsetof(SOverviewElementStorage, state.flagsAndMarkers) + 56 + selected * 12u, NRemaster::Platform::Milliseconds());
 	}
 
 	// Original function: FUN_004cfc7a; Marker_AddInfoMarker.

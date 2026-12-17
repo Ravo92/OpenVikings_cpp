@@ -17,6 +17,7 @@ namespace NXBasics
 	inline constexpr auto PaletteArrayCookieSize = sizeof(void*);
 
 	struct SColorModifier;
+	struct SColorRGB;
 
 	class CPalette : public CStorable
 	{
@@ -34,6 +35,8 @@ namespace NXBasics
 		static void* DeleteOriginal(CPalette* palette, std::uint32_t flags);
 
 		void operator=(const CPalette& other);
+
+		SColorRGB GetColor(std::uint8_t index) const noexcept;
 
 		const std::uint8_t* GetColorData() const noexcept
 		{

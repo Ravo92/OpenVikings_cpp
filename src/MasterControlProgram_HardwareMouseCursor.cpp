@@ -2,6 +2,8 @@
 #include "XMMouseManager.h"
 #include "XSystemMouseCursor.h"
 
+#include <iterator>
+
 namespace NMasterControlProgram
 {
 	// Original function: FUN_004016ee
@@ -27,19 +29,12 @@ namespace NMasterControlProgram
 	{
 		if (!mHardwareMouseCursorEnabled)
 		{
-			return;
-		}
-
-		const int mouseCursorIndex = static_cast<int>(mouseCursorMode);
-
-		if (mouseCursorIndex == -1)
-		{
-			NXSysMisc::XWS_SystemMouseCursor_SetCustom(nullptr);
 
 			return;
 		}
 
-		NXSysMisc::XWS_SystemMouseCursor_SetCustom(mMouseCursors[mouseCursorIndex]);
+		const auto index = static_cast<std::size_t>(mouseCursorMode);
+		NXSysMisc::XWS_SystemMouseCursor_SetCustom(index < std::size(mMouseCursors) ? mMouseCursors[index] : nullptr);
 	}
 
 	// Original function: FUN_00401750
@@ -47,20 +42,37 @@ namespace NMasterControlProgram
 	{
 		if (mHardwareMouseCursorEnabled)
 		{
-			NXSysMouseManager::CMouseManager::sTheObjectPtr->SetHideSystemMouseCursorWhenFullscreenState(false);
-			NXSysMisc::XWS_SystemMouseCursor_SetNormal();
-			NXSysMisc::XWS_SystemMouseCursor_Show();
-
-			if (mHardwareMouseCursorEnabled)
-			{
-				NXSysMisc::XWS_SystemMouseCursor_SetCustom(mMouseCursors[0]);
-			}
+			HardwareMouseCursor_Enable();
+			HardwareMouseCursor_SetMode(TMouseCursorModes::Normal);
 		}
 		else
 		{
-			NXSysMouseManager::CMouseManager::sTheObjectPtr->SetHideSystemMouseCursorWhenFullscreenState(true);
-			NXSysMisc::XWS_SystemMouseCursor_SetNormal();
-			NXSysMisc::XWS_SystemMouseCursor_Hide();
+			HardwareMouseCursor_Disable();
+		}
+	}
+
+	void CMasterControlProgram::HardwareMouseCursor_Update(bool enabled)
+	{
+		if (!enabled)
+		{
+			if (mHardwareMouseCursorEnabled)
+				HardwareMouseCursor_Disable();
+
+			return;
+		}
+
+		if (!mHardwareMouseCursorEnabled)
+			HardwareMouseCursor_Enable();
+
+		const auto* mouse = NXSysMouseManager::CMouseManager::sTheObjectPtr;
+
+		if (mouse->IsPositionOverridden())
+		{
+			HardwareMouseCursor_SetMode(TMouseCursorModes::PositionOverride);
+		}
+		else
+		{
+			HardwareMouseCursor_SetMode(mouse->IsLeftButtonDown() ? TMouseCursorModes::Pressed : TMouseCursorModes::Normal);
 		}
 	}
 }
