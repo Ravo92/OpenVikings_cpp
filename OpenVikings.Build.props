@@ -2,6 +2,7 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="OpenVikings.Dependencies.props" />
   <PropertyGroup>
+    <OpenVikingsVersion Condition="'$(OpenVikingsVersion)'==''">1.0.0.0</OpenVikingsVersion>
     <OpenVikingsArchitecture>x86</OpenVikingsArchitecture>
     <OpenVikingsArchitecture Condition="'$(Platform)'=='x64'">x64</OpenVikingsArchitecture>
     <OpenVikingsDebugSuffix Condition="'$(Configuration)'=='Debug'">d</OpenVikingsDebugSuffix>

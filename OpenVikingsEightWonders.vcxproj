@@ -39,7 +39,6 @@
   </ImportGroup>
   <PropertyGroup>
     <TargetName>Game</TargetName>
-    <OpenVikingsVersion Condition="'$(OpenVikingsVersion)'==''">1.0.0.0</OpenVikingsVersion>
   </PropertyGroup>
   <Import Project="OpenVikings.Build.props" />
   <ItemGroup>

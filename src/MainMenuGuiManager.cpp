@@ -171,6 +171,14 @@ namespace NC2MainMenuGuiManager
 		const auto y = bounds.height - NXBasics::Font_GetPixelHeight(resources.font08, text) - 1;
 		const auto x = bounds.width - NXBasics::Font_GetPixelWidth(resources.font08, text) - 1;
 		bitmap->Text_Print(resources.font08, &color, x, y, text);
+
+		// Remaster: mirror the original label and move up if both lines would overlap.
+		char remasterText[348];
+		std::snprintf(remasterText, sizeof(remasterText), "OpenVikings Remaster - %s %s - %s " __DATE__ " " __TIME__, version, OPENVIKINGS_VERSION, suffix);
+		const auto remasterWidth = NXBasics::Font_GetPixelWidth(resources.font08, remasterText);
+		const auto remasterHeight = NXBasics::Font_GetPixelHeight(resources.font08, remasterText);
+		const auto remasterY = remasterWidth + 2 > x ? y - remasterHeight - 1 : (std::min)(y, bounds.height - remasterHeight - 1);
+		bitmap->Text_Print(resources.font08, &color, 1, remasterY, remasterText);
 	}
 
 	// Original function: FUN_004d2e77

@@ -95,7 +95,9 @@
     <ClCompile Include="src\InGameGuiOverviewDisplayAccess.cpp" />
     <ClCompile Include="src\InGameGuiOverviewHandler.cpp" />
     <ClCompile Include="src\InGameGuiOverviewWindowAccess.cpp" />
-    <ClCompile Include="src\MainMenuGuiManager.cpp" />
+    <ClCompile Include="src\MainMenuGuiManager.cpp">
+      <PreprocessorDefinitions>OPENVIKINGS_VERSION="$(OpenVikingsVersion)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="src\MainMenuGuiManager_Access.cpp" />
     <ClCompile Include="src\MainMenuGuiManager_Lists.cpp" />
     <ClCompile Include="src\MainMenuGuiManager_Commands.cpp" />

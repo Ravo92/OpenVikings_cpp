@@ -1,5 +1,11 @@
 # OpenVikings Remaster Changelog
 
+## 2026-12-23 · 13:21 CET
+
+You can now check your OpenVikings version from the main menu.
+
+- The lower-left corner shows the remaster version, compile date and time. The original game's details remain on the right.
+
 ## 2026-12-13 · 22:38 CET
 
 Cultures 2 now has an experimental native launcher for x86-64 Linux. It uses the original game data for local single-player play.

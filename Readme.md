@@ -87,7 +87,7 @@ The music backend is compiled into the engine; `gedx8musicdrv.dll` is no longer 
 
 Each game has its own launcher, which selects its resource profile automatically. Use each game's own installation as its working directory. **Cultures 2** uses its own menus, campaign map, animal selection and music directory, supports compressed sound effects, and plays the original BIK videos through statically linked FFmpeg libraries, without `binkw32.dll`. **Die Saga** includes its own resource profile, the Nordland, Wunder and Saga campaign screens, and both user-campaign menus. Compatibility for both games remains experimental. **Northland** currently displays a notice that its data loading is not implemented yet.
 
-Release packages share a version across x86 and x64. Each push to `remaster` advances the version from `1.0.0.0`. After `1.0.0.999`, the next version is `1.0.1.0`. The ZIP filename and Windows executable properties show the package version.
+Release packages share a version across x86 and x64. Each push to `remaster` advances the version from `1.0.0.0`. After `1.0.0.999`, the next version is `1.0.1.0`. You can find the package version in the lower-left corner of the main menu, in the ZIP filename and in the Windows executable properties.
 
 ## Build from source
 
