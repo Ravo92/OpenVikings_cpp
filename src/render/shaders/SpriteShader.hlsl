@@ -16,7 +16,7 @@ RWTexture2D<uint> target : register(u0);
 cbuffer Frame : register(b0) {
     int4 dirty;
     uint4 tiles; // tile origin X/Y, column count, bitmap height
-    int4 origin; // root texture offset XY, span range base Z, optional column bounds base + 1 in W
+    int4 origin; // root texture offset XY, span range base Z, W is the active tile list base + 1 or zero
     uint4 rightShifts;
     uint4 leftShifts;
 };
@@ -142,11 +142,14 @@ uint compose(uint old, int2 position, DrawCommand command) {
 }
 [numthreads(8, 8, 1)]
 void CS(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= (uint)dirty.z || id.y >= (uint)dirty.w) return;
-    int2 position = dirty.xy + int2(id.xy);
+    int2 position;
     if (origin.w != 0) {
-        uint2 rows = ranges[(uint)origin.w - 1 + (uint)position.x / 32 - tiles.x];
-        if ((uint)position.y >= rows.x && (uint)position.y < rows.y) return;
+        uint2 tileOrigin = ranges[(uint)origin.w - 1 + id.x / 32];
+        position = int2(tileOrigin) + int2(id.x % 32, id.y);
+        if (any(position < dirty.xy) || any(position >= dirty.xy + dirty.zw)) return;
+    } else {
+        if (id.x >= (uint)dirty.z || id.y >= (uint)dirty.w) return;
+        position = dirty.xy + int2(id.xy);
     }
     uint tile = ((uint)position.y / 32 - tiles.y) * tiles.z + (uint)position.x / 32 - tiles.x;
     uint2 range = ranges[(uint)origin.z + tile];
@@ -160,31 +163,31 @@ void CS(uint3 id : SV_DispatchThreadID) {
     }
     target[position + origin.xy] = result;
 }
-// All supported operations keep X unchanged. One invocation owns a dependency-safe column band,
-// preserving command order and top-to-bottom in-place reads without thread races.
+// Windows 0049827D copies from the same column at a nonnegative byte offset.
+// A zero offset is an identity copy. Process rows in ascending order so each
+// read sees the value from before this command, even when the regions overlap.
+void displace(int x, int first, int end, DrawCommand command) {
+    uint index = command.offsets.x + (first - command.placed.y) * command.placed.z + x - command.placed.x;
+    for (int y = first; y < end; ++y) {
+        uint value = image[index].value;
+        uint delta = value & 255u;
+        uint sourceY = (uint)y + delta;
+        if ((value & 65536u) != 0 && delta != 0 && sourceY < tiles.w)
+            target[int2(x, y) + origin.xy] = target[int2(x, (int)sourceY) + origin.xy];
+        index += command.placed.z;
+    }
+}
+
+// Matrix-only passes need neither palette lookups nor the general compositor.
 [numthreads(64, 1, 1)]
-void CSColumns(uint3 id : SV_DispatchThreadID) {
+void CSMatrix(uint3 id : SV_DispatchThreadID) {
     if (id.x >= (uint)dirty.z) return;
     int x = dirty.x + (int)id.x;
     uint column = (uint)x / 32 - tiles.x;
-    int2 rows = dirty.yy + int2(0, dirty.w);
-    if (origin.w != 0) rows = int2(ranges[(uint)origin.w - 1 + (id.y + 1) * tiles.z + column]);
-    if (rows.x >= rows.y) return;
-    uint2 range = ranges[(uint)origin.z + id.y * tiles.z + column];
+    uint2 range = ranges[(uint)origin.z + column];
     for (uint i = 0; i < range.y; ++i) {
         DrawCommand command = commands[indices[range.x + i]];
-        if (x < command.clipped.x || x >= command.clipped.x + command.clipped.z) continue;
-        for (int y = max(command.clipped.y, rows.x); y < min(command.clipped.y + command.clipped.w, rows.y); ++y) {
-            int2 position = int2(x, y);
-            if (command.options.x == 8) {
-                int2 source = position - command.placed.xy;
-                Pixel pixel = image[command.offsets.x + source.y * command.placed.z + source.x];
-                uint sourceY = (uint)y + (pixel.value & 255);
-                if ((pixel.value & 65536) != 0 && sourceY < tiles.w)
-                    target[position + origin.xy] = target[int2(x, (int)sourceY) + origin.xy];
-            } else {
-                target[position + origin.xy] = compose(target[position + origin.xy], position, command);
-            }
-        }
+        if (x >= command.clipped.x && x < command.clipped.x + command.clipped.z)
+            displace(x, command.clipped.y, command.clipped.y + command.clipped.w, command);
     }
 }

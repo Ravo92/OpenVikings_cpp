@@ -32,8 +32,6 @@ namespace NRemaster::Rendering
 		using Microsoft::WRL::ComPtr;
 		using namespace NToolGouraudShader;
 		CTerrainRenderer* gActiveTerrain = nullptr;
-		constexpr UINT MaximumScanlineBufferBytes = 32u * 1024u * 1024u;
-		constexpr std::size_t MaximumCachedInputs = 128;
 
 		bool Check(HRESULT result, const char* operation)
 		{
@@ -202,7 +200,7 @@ namespace NRemaster::Rendering
 		{
 			scanlineBytes += bytes;
 
-			if (reuseInputs && bytes <= MaximumScanlineBufferBytes)
+			if (reuseInputs)
 			{
 				if (scanlineCapacity < bytes && !scanlineGrowthFailed)
 				{
@@ -214,7 +212,7 @@ namespace NRemaster::Rendering
 						elements *= 2;
 					}
 
-					const auto capacity = (std::min)(elements, MaximumScanlineBufferBytes / stride) * stride;
+					const auto capacity = (std::min)(elements, bitmaps->BufferElements(stride)) * stride;
 					auto view = MakeInput(nullptr, capacity, DXGI_FORMAT_UNKNOWN, stride, &scanlineBuffer);
 
 					if (view != nullptr)
@@ -300,7 +298,7 @@ namespace NRemaster::Rendering
 				{
 					SCachedInput input{ asset, data, view, format, stride, ++inputUse };
 
-					if (cachedInputs.size() >= MaximumCachedInputs && cachedInputs.find(source) == cachedInputs.end())
+					if (!cachedInputs.empty() && bytes > bitmaps->AvailableCacheBytes() && cachedInputs.find(source) == cachedInputs.end())
 					{
 						const auto oldest = std::min_element(cachedInputs.begin(), cachedInputs.end(), [](const auto& a, const auto& b)
 						                                     {
@@ -347,7 +345,7 @@ namespace NRemaster::Rendering
 			if (!Initialize() || !bitmaps->Prepare(bitmap, target))
 				return false;
 
-			if (rows.size() > (std::numeric_limits<UINT>::max)() / sizeof(SScanline))
+			if (rows.size() > bitmaps->BufferElements(sizeof(SScanline)))
 				return false;
 
 			CFramePhaseScope inputProfile(EFramePhase::TerrainInputs);
@@ -538,7 +536,7 @@ namespace NRemaster::Rendering
 	{
 		const auto& rectangle = bitmap->GetRectangle();
 
-		if (mState->disabled || !bitmaps.IsUsable() || mState->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || rectangle.width > 16384 || rectangle.height > 16384 || bitmap->GetDepth() != 2 || bitmap->GetBytesPerPixel() != 4 || bitmap->GetStorageAddress() == nullptr)
+		if (mState->disabled || !bitmaps.IsUsable() || mState->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || rectangle.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || rectangle.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || bitmap->GetDepth() != 2 || bitmap->GetBytesPerPixel() != 4 || bitmap->GetStorageAddress() == nullptr)
 			return false;
 
 		// If the optional kernel is unavailable, submit CPU rows to the original GPU pixel path.

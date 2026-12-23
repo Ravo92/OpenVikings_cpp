@@ -18,6 +18,7 @@
 #include <array>
 #include <cstring>
 #include <new>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -27,9 +28,6 @@ namespace NRemaster::Rendering
 	{
 		using Microsoft::WRL::ComPtr;
 		using namespace NXBasics;
-		constexpr std::size_t MinimumSurfaceLimit = 128u * 1024u * 1024u;
-		constexpr std::size_t MaximumSurfaceLimit = 256u * 1024u * 1024u;
-		constexpr std::uint64_t MaximumAdaptiveSurfaceLimit = 1024ull * 1024u * 1024u;
 		constexpr ULONGLONG VideoMemorySampleMilliseconds = 1000;
 		constexpr ULONGLONG SlowCheckpointMilliseconds = 50;
 		constexpr std::size_t JournalLimit = 8192;
@@ -122,7 +120,7 @@ namespace NRemaster::Rendering
 
 			const auto& bounds = root->GetRectangle();
 
-			if (rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || bounds.x != 0 || bounds.y != 0 || bounds.width <= 0 || bounds.height <= 0 || bounds.width > 16384 || bounds.height > 16384 || x < 0 || y < 0 || x + rectangle.width > bounds.width || y + rectangle.height > bounds.height)
+			if (rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || bounds.x != 0 || bounds.y != 0 || bounds.width <= 0 || bounds.height <= 0 || bounds.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || bounds.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || x < 0 || y < 0 || x + rectangle.width > bounds.width || y + rectangle.height > bounds.height)
 				return false;
 
 			const UINT rowPixels = static_cast<UINT>(bounds.width);
@@ -669,9 +667,11 @@ namespace NRemaster::Rendering
 		SJournalPressureProfile journalPressure;
 		SSparseProfile sparseProfile;
 		std::array<SRootReadbackProfile, static_cast<std::size_t>(ESurfaceRole::Count)> asyncRoots;
-		std::size_t surfaceBytes = 0, surfaceLimit = MinimumSurfaceLimit, peakSurfaceBytes = 0;
+		std::size_t surfaceBytes = 0, surfaceLimit = 0, peakSurfaceBytes = 0;
 		DXGI_QUERY_VIDEO_MEMORY_INFO videoMemory{ };
 		std::size_t adaptiveSurfaceLimit = 0;
+		std::size_t availableCacheBytes = (std::numeric_limits<std::size_t>::max)();
+		UINT bufferBytes = D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_A_TERM * 1024u * 1024u;
 		ULONGLONG nextVideoMemorySample = 0;
 		std::uint64_t surfaceUse = 0, budgetPressure = 0, budgetCheckpoints = 0, cleanEvictions = 0, syncedEvictions = 0, oversizedRequests = 0;
 		bool usable = true;
@@ -1175,26 +1175,8 @@ namespace NRemaster::Rendering
 			uploads = copies = halfSizeCopies = tileFills = hudSprites = textCommands = hudShadedAlpha = minimapCopies = minimapFrameBlends = colourKeyedCopies = hudClears = timeMasks = batchedTileFills = doubleByteNormal = batchedBitmapImages = asyncQueued = asyncPublished = asyncMerged = commits = checkpoints = readbacks = uploadPixels = readbackPixels = recoveries = 0;
 		}
 
-		static std::size_t DisplaySurfaceLimit()
-		{
-			const auto* application = NXSys2DApp::CApplication::sTheObjectPtr;
-			const auto* display = application != nullptr ? application->GetDisplay() : nullptr;
-
-			if (display == nullptr || display->GetWidth() <= 0 || display->GetHeight() <= 0)
-				return MinimumSurfaceLimit;
-
-			// Two double-sized zoom targets occupy eight logical frames by themselves.
-			// Allow space for the world result, composition, presentation and HUD plus extra cached bitmaps.
-			const auto bytes = static_cast<std::uint64_t>(display->GetWidth()) * display->GetHeight() * sizeof(UINT) * 14u;
-
-			return static_cast<std::size_t>((std::clamp<std::uint64_t>)(bytes, MinimumSurfaceLimit, MaximumSurfaceLimit));
-		}
-
 		void SampleVideoMemoryBudget()
 		{
-			if (videoMemoryAdapter == nullptr)
-				return;
-
 			const auto now = GetTickCount64();
 
 			if (now < nextVideoMemorySample)
@@ -1205,14 +1187,35 @@ namespace NRemaster::Rendering
 
 			nextVideoMemorySample = now + VideoMemorySampleMilliseconds;
 
-			if (FAILED(videoMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &videoMemory)))
+			// Sample process address space as well as local video memory. A Win32
+			// process can run out of virtual addresses long before VRAM is full.
+			constexpr auto maximum = (std::numeric_limits<std::size_t>::max)();
+			MEMORYSTATUSEX memory{ };
+			memory.dwLength = sizeof(memory);
+			std::uint64_t freeBytes = maximum;
+
+			if (GlobalMemoryStatusEx(&memory))
+				freeBytes = (std::min<std::uint64_t>)({ freeBytes, memory.ullAvailVirtual, memory.ullAvailPageFile, memory.ullAvailPhys });
+
+			if (videoMemoryAdapter == nullptr || FAILED(videoMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &videoMemory)))
 				videoMemory = { };
 
 			const auto budget = videoMemory.Budget;
 			const auto usage = videoMemory.CurrentUsage;
-			// Use only half the available space for growth. Give it back when the budget is exceeded.
-			const auto available = budget >= usage ? surfaceBytes + (budget - usage) / 2 : surfaceBytes - (std::min<std::uint64_t>)(surfaceBytes, usage - budget);
-			adaptiveSurfaceLimit = static_cast<std::size_t>((std::min)({ MaximumAdaptiveSurfaceLimit, budget / 4, available }));
+
+			if (budget != 0 && usage > budget)
+			{
+				adaptiveSurfaceLimit = surfaceBytes - static_cast<std::size_t>((std::min<std::uint64_t>)(surfaceBytes, usage - budget));
+				availableCacheBytes = 0;
+			}
+			else
+			{
+				if (budget != 0)
+					freeBytes = (std::min<std::uint64_t>)(freeBytes, budget - usage);
+
+				availableCacheBytes = static_cast<std::size_t>(freeBytes);
+				adaptiveSurfaceLimit = surfaceBytes + (std::min)(maximum - surfaceBytes, availableCacheBytes);
+			}
 		}
 
 		std::uint64_t EvictCleanSurfaces(std::size_t remaining, const CBitmap* keepFirst, const CBitmap* keepSecond)
@@ -1257,14 +1260,15 @@ namespace NRemaster::Rendering
 			};
 			const auto firstBytes = bytes(first.root);
 			const auto secondBytes = second != nullptr && second->root != first.root ? bytes(second->root) : 0;
-			surfaceLimit = (std::max)(DisplaySurfaceLimit(), adaptiveSurfaceLimit);
-
-			if (firstBytes > surfaceLimit || secondBytes > surfaceLimit - firstBytes)
+			// Never evict an operand of the current draw. The driver validates
+			// individual texture allocations even when DXGI exposes no budget.
+			if (secondBytes > (std::numeric_limits<std::size_t>::max)() - firstBytes)
 			{
 				++oversizedRequests;
 				return false;
 			}
 
+			surfaceLimit = (std::max)(firstBytes + secondBytes, adaptiveSurfaceLimit);
 			std::size_t extra = surfaces.count(first.root) == 0 ? firstBytes : 0;
 
 			if (secondBytes != 0 && surfaces.count(second->root) == 0)
@@ -1369,17 +1373,23 @@ namespace NRemaster::Rendering
 
 		if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0)
 		{
-			if constexpr (sizeof(void*) == 8)
+			ComPtr<IDXGIDevice> dxgiDevice;
+			ComPtr<IDXGIAdapter> adapter;
+
+			if (SUCCEEDED(mState->device.As(&dxgiDevice)) && SUCCEEDED(dxgiDevice->GetAdapter(&adapter)))
 			{
-				ComPtr<IDXGIDevice> dxgiDevice;
-				ComPtr<IDXGIAdapter> adapter;
+				adapter.As(&mState->videoMemoryAdapter);
+				DXGI_ADAPTER_DESC description{ };
 
-				if (SUCCEEDED(mState->device.As(&dxgiDevice)) && SUCCEEDED(dxgiDevice->GetAdapter(&adapter)))
-					adapter.As(&mState->videoMemoryAdapter);
-
-				mState->SampleVideoMemoryBudget();
+				if (SUCCEEDED(adapter->GetDesc(&description)))
+				{
+					// D3D11 resource-size formula, independent of the total residency budget.
+					constexpr std::uint64_t maximum = D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM * 1024ull * 1024ull;
+					mState->bufferBytes = static_cast<UINT>((std::clamp<std::uint64_t>)(description.DedicatedVideoMemory / 4, mState->bufferBytes, maximum));
+				}
 			}
 
+			mState->SampleVideoMemoryBudget();
 			mState->InitializeHalfSize();
 			mState->InitializeTile();
 			mState->InitializeHudComposite();
@@ -1392,6 +1402,18 @@ namespace NRemaster::Rendering
 	{
 
 		return mState->usable;
+	}
+
+	unsigned CBitmapRenderer::BufferElements(unsigned stride) const
+	{
+
+		return (std::min)(1u << D3D11_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP, mState->bufferBytes / stride);
+	}
+
+	std::size_t CBitmapRenderer::AvailableCacheBytes() const
+	{
+
+		return mState->availableCacheBytes;
 	}
 
 	bool CBitmapRenderer::ResolveDrawTarget(const CBitmap* bitmap, SBitmapTarget& target) const
@@ -1534,8 +1556,8 @@ namespace NRemaster::Rendering
 		if (!sharedRoot && StorageOverlaps(from, to))
 			return false;
 
-		if (x < -1048576 || x > 1048576 || y < -1048576 || y > 1048576)
-			return false;
+		if (!halfSize && (x >= to.view.width || y >= to.view.height || x <= -from.view.width || y <= -from.view.height))
+			return true;
 
 		const SRectangle bounds(0, 0, to.view.width, to.view.height);
 		auto area = bounds;
@@ -1727,11 +1749,18 @@ namespace NRemaster::Rendering
 
 		// Aliased tiles can read earlier writes. The legacy 16/32-bit conversions ignore the placement.
 
-		if ((!indexed && from.pixelBytes != to.pixelBytes) || StorageOverlaps(from, to) || x < -1048576 || y < -1048576)
+		if ((!indexed && from.pixelBytes != to.pixelBytes) || StorageOverlaps(from, to))
 			return false;
 
 		if (x >= to.view.width || y >= to.view.height)
 			return true;
+
+		// Skip fully clipped repetitions without overflowing the signed placement.
+		if (x < 0)
+			x %= from.view.width;
+
+		if (y < 0)
+			y %= from.view.height;
 
 		// Windows 0040CABB repeats full tiles from (x, y), then CopyIntoBitmap clips each tile.
 		const int left = (std::max)(x, 0), top = (std::max)(y, 0);
@@ -1819,9 +1848,6 @@ namespace NRemaster::Rendering
 		area.CutInside(bounds);
 		const auto pixelCount = static_cast<std::size_t>(area.width) * area.height;
 		const auto byteCount = pixelCount * sizeof(UINT);
-
-		if (byteCount > JournalByteLimit / 2)
-			return false;
 
 		SHudCompositeRegion region{ static_cast<UINT>(to.view.x + area.x), static_cast<UINT>(to.view.y + area.y), static_cast<UINT>(area.width), static_cast<UINT>(area.height), keyed ? static_cast<UINT>(colourKey) : 256u, { }, { } };
 

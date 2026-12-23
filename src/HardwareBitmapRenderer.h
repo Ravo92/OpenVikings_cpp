@@ -93,6 +93,8 @@ namespace NRemaster::Rendering
 		CBitmapRenderer(ID3D11Device* device, ID3D11DeviceContext* context);
 		~CBitmapRenderer();
 		bool IsUsable() const;
+		unsigned BufferElements(unsigned stride) const;
+		std::size_t AvailableCacheBytes() const;
 		bool ResolveDrawTarget(const NXBasics::CBitmap* bitmap, SBitmapTarget& target) const;
 		bool CanSnapshotTile(const NXBasics::CBitmap* source, const NXBasics::CBitmap* destination) const;
 		bool CanSnapshotImage(const NXBasics::CBitmap* source, const NXBasics::CBitmap* destination, EBitmapImageMode mode) const;

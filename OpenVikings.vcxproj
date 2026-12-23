@@ -392,7 +392,7 @@
     <OpenVikingsShader Include="gTileShaderCS"><Source>src\render\shaders\TileShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
     <OpenVikingsShader Include="gHudCompositeShaderCS"><Source>src\render\shaders\HudCompositeShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
     <OpenVikingsShader Include="gSpriteShaderCS"><Source>src\render\shaders\SpriteShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
-    <OpenVikingsShader Include="gSpriteShaderCSColumns"><Source>src\render\shaders\SpriteShader.hlsl</Source><Entry>CSColumns</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gSpriteShaderCSMatrix"><Source>src\render\shaders\SpriteShader.hlsl</Source><Entry>CSMatrix</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
     <OpenVikingsShader Include="gTerrainShaderCS"><Source>src\render\shaders\TerrainShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
     <OpenVikingsShader Include="gTerrainShaderCSTriangle"><Source>src\render\shaders\TerrainShader.hlsl</Source><Entry>CSTriangle</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
     <OpenVikingsShader Include="gPresentationShaderVS"><Source>src\render\shaders\PresentationShader.hlsl</Source><Entry>VS</Entry><Profile>vs_4_0</Profile></OpenVikingsShader>
