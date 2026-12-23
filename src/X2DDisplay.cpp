@@ -11,8 +11,11 @@
 #include "MasterPropertyManager.h"
 
 #include <d3d11.h>
-#include <d3dcompiler.h>
-#include <dxgi1_2.h>
+#include "gPresentationShaderVS.h"
+#include "gPresentationShaderPS.h"
+#include "gPresentationShaderHudPS.h"
+#include "gPackedPresentationShaderPS.h"
+#include <dxgi1_5.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -21,8 +24,6 @@
 
 namespace
 {
-	constexpr UINT PresentSyncInterval = 1;
-
 	template <class T>
 	void Release(T*& object)
 	{
@@ -45,34 +46,6 @@ namespace
 		return false;
 	}
 
-	// The game renderer supplies one opaque image. A fullscreen triangle
-	// presents it without changing the monitor mode or the game's pixel formats.
-	constexpr char PresentationShader[] = R"(
-Texture2D image : register(t0);
-SamplerState imageSampler : register(s0);
-struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
-Vertex VS(uint id : SV_VertexID) {
-    Vertex v;
-    v.uv = float2((id << 1) & 2, id & 2);
-    v.position = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    return v;
-}
-float4 PS(Vertex v) : SV_Target { return float4(image.Sample(imageSampler, v.uv).rgb, 1); }
-float4 HudPS(Vertex v) : SV_Target {
-    float4 color = image.Sample(imageSampler, v.uv);
-    return float4(color.rgb, 1 - color.a);
-}
-)";
-
-	// Convert exact packed channels to the same UNORM format as the software upload.
-	// The existing presentation shader and sampler perform the final scaling.
-	constexpr char PackedPresentationShader[] = R"(
-Texture2D<uint> image : register(t0);
-float4 PS(float4 position : SV_Position) : SV_Target {
-    uint color = image.Load(int3(int2(position.xy), 0));
-    return float4((color >> 16) & 255, (color >> 8) & 255, color & 255, color >> 24) / 255.0;
-}
-)";
 }
 
 namespace NXSys2DApp
@@ -178,7 +151,7 @@ namespace NXSys2DApp
 				lastMilliseconds = peakMilliseconds = 0;
 			}
 
-			void Refresh(ID3D11DeviceContext* context, const char* world, const char* hud, int logicalWidth, int logicalHeight, UINT outputWidth, UINT outputHeight, bool verify)
+			void Refresh(ID3D11DeviceContext* context, const char* world, const char* hud, int logicalWidth, int logicalHeight, UINT outputWidth, UINT outputHeight, bool vsync, bool verify)
 			{
 				const auto now = Clock::now();
 				const bool first = previousFrame == Clock::time_point{ };
@@ -215,7 +188,7 @@ namespace NXSys2DApp
 				}
 
 				char text[256];
-				std::snprintf(text, sizeof(text), "%s\nWorld %-5s   HUD %s\n%dx%d  ->  %ux%u\nVSync %s   Verify %s", timing, world, hud, logicalWidth, logicalHeight, outputWidth, outputHeight, PresentSyncInterval != 0 ? "on" : "off", verify ? "on" : "off");
+				std::snprintf(text, sizeof(text), "%s\nWorld %-5s   HUD %s\n%dx%d  ->  %ux%u\nVSync %s   Verify %s", timing, world, hud, logicalWidth, logicalHeight, outputWidth, outputHeight, vsync ? "on" : "off", verify ? "on" : "off");
 				std::fill_n(pixels, Width * Height, 0x00111A24u);
 				RECT bounds{ 10, 8, Width - 10, Height - 7 };
 				DrawTextA(dc, text, -1, &bounds, DT_LEFT | DT_TOP | DT_NOPREFIX);
@@ -235,6 +208,8 @@ namespace NXSys2DApp
 		ID3D11Device* device = nullptr;
 		ID3D11DeviceContext* context = nullptr;
 		IDXGISwapChain1* swapChain = nullptr;
+		UINT swapChainFlags = 0;
+		bool vsync = true;
 		ID3D11RenderTargetView* target = nullptr;
 		ID3D11Texture2D* texture = nullptr;
 		ID3D11ShaderResourceView* image = nullptr;
@@ -260,6 +235,15 @@ namespace NXSys2DApp
 		UINT targetHeight = 0;
 		ULONGLONG diagnosticWindowStart = 0;
 		std::uint32_t diagnosticFrames = 0;
+
+		void ResetPresentationSamples()
+		{
+			diagnosticWindowStart = 0;
+			diagnosticFrames = 0;
+			diagnosticHardwareFrames = 0;
+			diagnosticHardwareHudFrames = 0;
+			renderInfo.ResetSamples();
+		}
 	};
 
 	// Replaces the exclusive DirectDraw startup at Windows 0047ABDC..0047B056.
@@ -295,11 +279,14 @@ namespace NXSys2DApp
 
 		if (properties != nullptr)
 		{
+			graphics.vsync = properties->Property_GetIntegerValue("gfx_vsync", 1) != 0;
 			graphics.showRenderInfo = properties->Property_GetIntegerValue("gfx_render_info") != 0;
 			graphics.verifyRenderInfo = properties->Property_GetIntegerValue("gfx_renderer_verify") != 0;
 		}
 
-		NRemaster::Rendering::EnableFrameProfile(properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0);
+		const bool profileFrames = properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0;
+		NRemaster::Rendering::EnableFrameProfile(profileFrames);
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=38 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
 
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);
@@ -332,6 +319,19 @@ namespace NXSys2DApp
 
 		if (SUCCEEDED(result))
 		{
+			// Tearing support must be requested at creation even if VSync is initially on.
+			IDXGIFactory5* capabilities = nullptr;
+
+			if (SUCCEEDED(factory->QueryInterface(IID_PPV_ARGS(&capabilities))))
+			{
+				BOOL allowTearing = FALSE;
+
+				if (SUCCEEDED(capabilities->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))) && allowTearing)
+					graphics.swapChainFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+
+				Release(capabilities);
+			}
+
 			DXGI_SWAP_CHAIN_DESC1 description{ };
 			description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 			description.SampleDesc.Count = 1;
@@ -340,7 +340,15 @@ namespace NXSys2DApp
 			description.Scaling = DXGI_SCALING_STRETCH;
 			description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 			description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+			description.Flags = graphics.swapChainFlags;
 			result = factory->CreateSwapChainForHwnd(graphics.device, mWindowHandle, &description, nullptr, nullptr, &graphics.swapChain);
+
+			if (FAILED(result) && graphics.swapChainFlags != 0)
+			{
+				graphics.swapChainFlags = 0;
+				description.Flags = 0;
+				result = factory->CreateSwapChainForHwnd(graphics.device, mWindowHandle, &description, nullptr, nullptr, &graphics.swapChain);
+			}
 
 			if (SUCCEEDED(result))
 				result = factory->MakeWindowAssociation(mWindowHandle, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
@@ -353,58 +361,16 @@ namespace NXSys2DApp
 		if (!CheckGraphics(result))
 			return false;
 
-		ID3DBlob* shader = nullptr;
-		ID3DBlob* errors = nullptr;
-		result = D3DCompile(PresentationShader, sizeof(PresentationShader) - 1, nullptr, nullptr, nullptr, "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreateVertexShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.vertexShader);
-
-		if (errors != nullptr)
-			OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
-
-		Release(errors);
-		Release(shader);
-
-		if (!CheckGraphics(result))
+		if (!CheckGraphics(graphics.device->CreateVertexShader(gPresentationShaderVS, sizeof(gPresentationShaderVS), nullptr, &graphics.vertexShader)))
 			return false;
 
-		result = D3DCompile(PresentationShader, sizeof(PresentationShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.pixelShader);
-
-		if (errors != nullptr)
-			OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
-
-		Release(errors);
-		Release(shader);
-
-		if (!CheckGraphics(result))
+		if (!CheckGraphics(graphics.device->CreatePixelShader(gPresentationShaderPS, sizeof(gPresentationShaderPS), nullptr, &graphics.pixelShader)))
 			return false;
 
-		result = D3DCompile(PresentationShader, sizeof(PresentationShader) - 1, nullptr, nullptr, nullptr, "HudPS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.hudShader);
-
-		if (errors != nullptr)
-			OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
-
-		Release(errors);
-		Release(shader);
-
-		if (!CheckGraphics(result))
+		if (!CheckGraphics(graphics.device->CreatePixelShader(gPresentationShaderHudPS, sizeof(gPresentationShaderHudPS), nullptr, &graphics.hudShader)))
 			return false;
 
-		result = D3DCompile(PackedPresentationShader, sizeof(PackedPresentationShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.packedShader);
-
-		CheckGraphics(result);
-		Release(errors);
-		Release(shader);
+		CheckGraphics(graphics.device->CreatePixelShader(gPackedPresentationShaderPS, sizeof(gPackedPresentationShaderPS), nullptr, &graphics.packedShader));
 
 		D3D11_BLEND_DESC blend{ };
 		blend.RenderTarget[0].BlendEnable = TRUE;
@@ -555,6 +521,19 @@ namespace NXSys2DApp
 		return true;
 	}
 
+	bool CDisplay::SetVSync(bool enabled)
+	{
+		if (mGraphics != nullptr && mGraphics->vsync != enabled)
+		{
+			mGraphics->vsync = enabled;
+			mGraphics->ResetPresentationSamples();
+			NRemaster::Rendering::ResetFrameProfile();
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "vsync_changed", "enabled=%u", static_cast<unsigned>(enabled));
+		}
+
+		return true;
+	}
+
 	bool CDisplay::ResizeTarget()
 	{
 		RECT client{ };
@@ -571,7 +550,7 @@ namespace NXSys2DApp
 		graphics.context->OMSetRenderTargets(0, nullptr, nullptr);
 		Release(graphics.target);
 
-		if (!CheckGraphics(graphics.swapChain->ResizeBuffers(0, client.right, client.bottom, DXGI_FORMAT_UNKNOWN, 0)))
+		if (!CheckGraphics(graphics.swapChain->ResizeBuffers(0, client.right, client.bottom, DXGI_FORMAT_UNKNOWN, graphics.swapChainFlags)))
 			return false;
 
 		ID3D11Texture2D* buffer = nullptr;
@@ -707,13 +686,7 @@ namespace NXSys2DApp
 			NRemaster::Rendering::ResetFrameProfile();
 
 			if (mGraphics != nullptr)
-			{
-				mGraphics->diagnosticWindowStart = 0;
-				mGraphics->diagnosticFrames = 0;
-				mGraphics->diagnosticHardwareFrames = 0;
-				mGraphics->diagnosticHardwareHudFrames = 0;
-				mGraphics->renderInfo.ResetSamples();
-			}
+				mGraphics->ResetPresentationSamples();
 
 			return;
 		}
@@ -748,6 +721,7 @@ namespace NXSys2DApp
 
 	bool CDisplay::Draw(const NRemaster::Rendering::SFrame& frame, const NRemaster::Rendering::SViewport& viewportArea)
 	{
+		NRemaster::Rendering::CFramePhaseScope presentationSetupProfile(NRemaster::Rendering::EFramePhase::PresentationSetup);
 		auto& graphics = *mGraphics;
 		const int frameWidth = frame.world.width;
 		const int frameHeight = frame.world.height;
@@ -821,10 +795,13 @@ namespace NXSys2DApp
 		if (graphics.showRenderInfo)
 			DrawRenderInfo(area, hardwareWorld, showHud, hudImage != nullptr);
 
+		presentationSetupProfile.End();
+
 		NRemaster::Rendering::CFramePhaseScope presentProfile(NRemaster::Rendering::EFramePhase::Present);
-		const HRESULT result = graphics.swapChain->Present(PresentSyncInterval, 0);
+		const UINT presentFlags = !graphics.vsync && (graphics.swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+		const HRESULT result = graphics.swapChain->Present(graphics.vsync ? 1u : 0u, presentFlags);
 		presentProfile.End();
-		NRemaster::Rendering::LogFrameProfile(mWidth, mHeight, hardwareWorld, hudImage != nullptr, mVideoActive, graphics.verifyRenderInfo, static_cast<std::uint32_t>(result));
+		NRemaster::Rendering::LogFrameProfile(mWidth, mHeight, hardwareWorld, hudImage != nullptr, mVideoActive, graphics.verifyRenderInfo, graphics.vsync, static_cast<std::uint32_t>(result));
 
 		if (NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
 		{
@@ -838,7 +815,7 @@ namespace NXSys2DApp
 
 			if (elapsed >= 5000)
 			{
-				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_summary", "frames=%u elapsed_ms=%llu fps=%.2f hardware_frames=%u hardware_hud_frames=%u logical=%dx%d target=%ux%u viewport=%ldx%ld video=%u hud=%u integer_scale=%u present=0x%08X", graphics.diagnosticFrames, static_cast<unsigned long long>(elapsed), static_cast<double>(graphics.diagnosticFrames) * 1000.0 / static_cast<double>(elapsed), graphics.diagnosticHardwareFrames, graphics.diagnosticHardwareHudFrames, mWidth, mHeight, graphics.targetWidth, graphics.targetHeight, outputWidth, outputHeight, mVideoActive, mPresentHud, integerScale, static_cast<unsigned>(result));
+				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_summary", "frames=%u elapsed_ms=%llu fps=%.2f hardware_frames=%u hardware_hud_frames=%u logical=%dx%d target=%ux%u viewport=%ldx%ld video=%u hud=%u integer_scale=%u vsync=%u tearing=%u present=0x%08X", graphics.diagnosticFrames, static_cast<unsigned long long>(elapsed), static_cast<double>(graphics.diagnosticFrames) * 1000.0 / static_cast<double>(elapsed), graphics.diagnosticHardwareFrames, graphics.diagnosticHardwareHudFrames, mWidth, mHeight, graphics.targetWidth, graphics.targetHeight, outputWidth, outputHeight, mVideoActive, mPresentHud, integerScale, static_cast<unsigned>(graphics.vsync), static_cast<unsigned>(presentFlags != 0), static_cast<unsigned>(result));
 				graphics.diagnosticFrames = 0;
 				graphics.diagnosticHardwareFrames = 0;
 				graphics.diagnosticHardwareHudFrames = 0;
@@ -1041,7 +1018,7 @@ namespace NXSys2DApp
 		                                                 : "CPU";
 		const int sourceWidth = mVideoActive ? mVideoFrame->GetRectangle().width : mWidth;
 		const int sourceHeight = mVideoActive ? mVideoFrame->GetRectangle().height : mHeight;
-		panel.Refresh(graphics.context, world, hud, sourceWidth, sourceHeight, graphics.targetWidth, graphics.targetHeight, graphics.verifyRenderInfo);
+		panel.Refresh(graphics.context, world, hud, sourceWidth, sourceHeight, graphics.targetWidth, graphics.targetHeight, graphics.vsync, graphics.verifyRenderInfo);
 		constexpr int margin = SGraphics::SRenderInfo::Margin;
 		constexpr int width = SGraphics::SRenderInfo::Width, height = SGraphics::SRenderInfo::Height;
 		const D3D11_VIEWPORT viewport{ static_cast<float>(area.right - margin - width), static_cast<float>(area.top + margin), static_cast<float>(width), static_cast<float>(height), 0, 1 };

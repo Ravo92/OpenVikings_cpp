@@ -352,6 +352,7 @@ namespace NMasterPropertyManager
 		// Keep the configured renderer preference when saving from a software-only build.
 		const bool preferHardware = !Property_DoesExists("gfx_renderer") || Property_GetIntegerValue("gfx_renderer") != 0;
 		saveInteger("gfx_renderer", "gfx_renderer %d\r\n", preferHardware ? 1 : 0);
+		saveInteger("gfx_vsync", "gfx_vsync %d\r\n", Property_GetIntegerValue("gfx_vsync", 1) != 0 ? 1 : 0);
 
 		writeInteger("music_mode %d\r\n", Property_GetIntegerValue("music_mode"));
 
@@ -392,6 +393,9 @@ namespace NMasterPropertyManager
 		{
 			Property_Add("gfx_renderer", true, 1, nullptr);
 		}
+
+		if (l_Property_GetPtr("gfx_vsync") == nullptr)
+			Property_Add("gfx_vsync", true, 1, nullptr);
 
 		if (l_Property_GetPtr("music_mode") == nullptr)
 		{

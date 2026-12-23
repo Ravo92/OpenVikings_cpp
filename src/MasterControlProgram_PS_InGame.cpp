@@ -1,3 +1,4 @@
+#include "RendererFrameProfile.h"
 #include "ApplicationGlobals.h"
 #include "C2E2AmbientSoundManagerAccess.h"
 #include "C2GameTime.h"
@@ -102,9 +103,16 @@ namespace NMasterControlProgram
 			System_ProgramState_ChangeNextTimePossible(TProgramState::TitleScreen, false);
 		}
 
+		NRemaster::Rendering::CFramePhaseScope gameLogicProfile(NRemaster::Rendering::EFramePhase::GameLogic);
 		NC2Logic::Logic_EntryPoint_GameTime_Update();
+		gameLogicProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope guiProfile(NRemaster::Rendering::EFramePhase::Gui);
 		NInGameGuiManager::CInGameGuiManager::sTheObjectPtr->System_UpdateGui();
 
+		guiProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope frameCaptureProfile(NRemaster::Rendering::EFramePhase::FrameCapture);
 		auto* displayBitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
 
 		NXSys2DApp::CApplication::sTheObjectPtr->BitmapToScreen(static_cast<NXBasics::CBitmap*>(displayBitmap), 0, 0);

@@ -2,6 +2,7 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="OpenVikings.Dependencies.props" />
   <PropertyGroup>
+    <OpenVikingsVersion Condition="'$(OpenVikingsVersion)'==''">1.0.0.0</OpenVikingsVersion>
     <OpenVikingsArchitecture>x86</OpenVikingsArchitecture>
     <OpenVikingsArchitecture Condition="'$(Platform)'=='x64'">x64</OpenVikingsArchitecture>
     <OpenVikingsDebugSuffix Condition="'$(Configuration)'=='Debug'">d</OpenVikingsDebugSuffix>
@@ -58,7 +59,7 @@
       <TargetMachine Condition="'$(Platform)'=='x64'">MachineX64</TargetMachine>
       <ProgramDatabaseFile>$(OutDir)symbols\$(TargetName).pdb</ProgramDatabaseFile>
       <IncrementalLinkDatabaseFile>$(IntDir)$(TargetName).ilk</IncrementalLinkDatabaseFile>
-      <AdditionalDependencies>msacm32.lib;dwrite.lib;gdi32.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;ddraw.lib;winmm.lib;dsound.lib;dxguid.lib;ole32.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>msacm32.lib;dwrite.lib;gdi32.lib;d3d11.lib;dxgi.lib;ddraw.lib;winmm.lib;dsound.lib;dxguid.lib;ole32.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- Keep all original translation units, including registration and initialization objects. -->
       <AdditionalOptions>/WHOLEARCHIVE:"$(OpenVikingsSharedOutDir)$(OpenVikingsSharedLibraryName)" %(AdditionalOptions)</AdditionalOptions>
     </Link>

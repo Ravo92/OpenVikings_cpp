@@ -48,6 +48,7 @@ namespace NToolGouraudShader
 		void XShade_Alpha();
 		void XShade_VertexColor_Alpha();
 		void l_SetupAndClip();
+		bool SetupAndSubmit(std::uint32_t mode, SScanline* softwareRows);
 		void XShade_32Bit();
 		void XShade_VertexColor_32Bit();
 		void XShade_Alpha_32Bit();

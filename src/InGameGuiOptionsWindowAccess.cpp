@@ -34,6 +34,7 @@
 #include "NetworkSessionAccess.h"
 #include "SwitchIdentifiers.h"
 #include "X2DApplication.h"
+#include "X2DDisplay.h"
 #include "XCrtFileAccess.h"
 #include "XGuiDesktop.h"
 #include "XGuiWindowAccess.h"
@@ -295,25 +296,32 @@ namespace NC2InGameGuiMiscWindows
 				}
 
 				addList(rectangle, list);
-				text({ 4, 272, 492, 14 }, 0x39);
+				text({ 4, 252, 492, 14 }, 0x39);
 
 				for (std::int32_t index = 0; index < 3; ++index)
 				{
-					button({ 4 + index * 164, 288, 162, 18 }, 0x3A + index, SwitchIds::OptionsWindowCommand::DetailLow + index, true, NC2E2::CLevelOfDetailManager::sLevelOfDetail == index);
+					button({ 4 + index * 164, 268, 162, 18 }, 0x3A + index, SwitchIds::OptionsWindowCommand::DetailLow + index, true, NC2E2::CLevelOfDetailManager::sLevelOfDetail == index);
 				}
 
-				text({ 4, 332, 492, 14 }, 0x3D);
+				text({ 4, 292, 492, 14 }, 0x3D);
 				const bool softwareMouse = Read<std::uint8_t>(manager, NC2Layout::InGameGuiManagerOffset::SoftwareMouse) != 0;
-				button({ 4, 348, 244, 18 }, 0x3E, SwitchIds::OptionsWindowCommand::SoftwareMouse, true, softwareMouse);
-				button({ 250, 348, 244, 18 }, 0x3F, SwitchIds::OptionsWindowCommand::HardwareMouse, true, !softwareMouse);
+				button({ 4, 308, 244, 18 }, 0x3E, SwitchIds::OptionsWindowCommand::SoftwareMouse, true, softwareMouse);
+				button({ 250, 308, 244, 18 }, 0x3F, SwitchIds::OptionsWindowCommand::HardwareMouse, true, !softwareMouse);
 
-				if constexpr (!NRemaster::Rendering::HasHardwareTerrain)
-					break;
+				if constexpr (NRemaster::Rendering::HasHardwareTerrain)
+				{
+					text({ 4, 332, 492, 14 }, 0, "Renderer");
+					const bool hardwareRenderer = NRemaster::Rendering::IsHardwareRendererSelected();
+					button({ 4, 348, 244, 18 }, 0, SwitchIds::OptionsWindowCommand::HardwareRenderer, true, hardwareRenderer, "Hardware");
+					button({ 250, 348, 244, 18 }, 0, SwitchIds::OptionsWindowCommand::SoftwareRenderer, true, !hardwareRenderer, "Software");
+				}
 
-				text({ 4, 372, 458, 14 }, 0, "Renderer");
-				const bool hardwareRenderer = NRemaster::Rendering::IsHardwareRendererSelected();
-				button({ 4, 388, 228, 18 }, 0, SwitchIds::OptionsWindowCommand::HardwareRenderer, true, hardwareRenderer, "Hardware");
-				button({ 234, 388, 228, 18 }, 0, SwitchIds::OptionsWindowCommand::SoftwareRenderer, true, !hardwareRenderer, "Software");
+				// Leave room for the clock at the bottom right.
+				constexpr int vsyncY = NRemaster::Rendering::HasHardwareTerrain ? 372 : 332;
+				const bool vsync = properties->Property_GetIntegerValue("gfx_vsync", 1) != 0;
+				text({ 4, vsyncY, 458, 14 }, 0, "VSync");
+				button({ 4, vsyncY + 16, 228, 18 }, 0x36, SwitchIds::OptionsWindowCommand::VSyncOn, true, vsync);
+				button({ 234, vsyncY + 16, 228, 18 }, 0x37, SwitchIds::OptionsWindowCommand::VSyncOff, true, !vsync);
 				break;
 			}
 			case SwitchIds::OptionsPage::Sound:
@@ -585,6 +593,20 @@ namespace NC2InGameGuiMiscWindows
 
 		switch (command)
 		{
+			case SwitchIds::OptionsWindowCommand::VSyncOn:
+			case SwitchIds::OptionsWindowCommand::VSyncOff:
+			{
+				const bool enabled = command == SwitchIds::OptionsWindowCommand::VSyncOn;
+				auto* display = NXSys2DApp::CApplication::sTheObjectPtr->GetDisplay();
+
+				if (display != nullptr && display->SetVSync(enabled))
+				{
+					properties->Property_Add("gfx_vsync", true, enabled ? 1 : 0, nullptr);
+					properties->Options_Save_InGame();
+				}
+
+				break;
+			}
 			case SwitchIds::OptionsWindowCommand::HardwareRenderer:
 			case SwitchIds::OptionsWindowCommand::SoftwareRenderer:
 				if constexpr (!NRemaster::Rendering::HasHardwareTerrain)

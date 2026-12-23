@@ -96,9 +96,8 @@ namespace NToolGouraudShader
 			return edge;
 		}
 
-		void StoreRow(CGouraudShader& shader, I rowIndex, const SEdge& left, const SEdge& right)
+		void StoreRow(CGouraudShader& shader, SScanline& row, const SEdge& left, const SEdge& right)
 		{
-			auto& row = gScanlines[rowIndex];
 			row.x = left.value[0] >> 16;
 			const I rightX = right.value[0] >> 16;
 			row.width = Sub(rightX, row.x);
@@ -306,6 +305,11 @@ namespace NToolGouraudShader
 	// Original function: FUN_0049ec09.
 	void CGouraudShader::l_SetupAndClip()
 	{
+		SetupAndSubmit(0, gScanlines);
+	}
+
+	bool CGouraudShader::SetupAndSubmit(U mode, SScanline* softwareRows)
+	{
 		const auto& rectangle = bitmap->GetRectangle();
 		clipLeft = rectangle.x;
 		clipRight = Add(rectangle.x, rectangle.width);
@@ -336,13 +340,18 @@ namespace NToolGouraudShader
 		skipRows = std::max<I>(Sub(clipTop, a.y), 0);
 
 		if (height <= skipRows)
-		{
-
-			return;
-		}
+			return false;
 
 		const I middleDy = Sub(b.y, a.y), bottomDy = Sub(c.y, a.y);
 		const bool middleOnLeft = middleDy != 0 ? Fixed(Sub(b.x, a.x)) / middleDy < Fixed(Sub(c.x, a.x)) / bottomDy : a.x > b.x;
+
+		if constexpr (NRemaster::Rendering::HasHardwareTerrain)
+		{
+			if (softwareRows == nullptr && NRemaster::Rendering::SubmitHardwareTriangle(*this, a, b, c, middleOnLeft, mode))
+				return true;
+		}
+
+		auto* rows = softwareRows != nullptr ? softwareRows : gScanlines;
 		SEdge left = MakeEdge(a, middleOnLeft ? b : c);
 		SEdge right = MakeEdge(a, middleOnLeft ? c : b);
 		left.Advance(skipRows);
@@ -352,7 +361,7 @@ namespace NToolGouraudShader
 
 		for (; row < firstEnd; ++row)
 		{
-			StoreRow(*this, row, left, right);
+			StoreRow(*this, rows[row], left, right);
 			left.Advance(1);
 			right.Advance(1);
 		}
@@ -371,16 +380,22 @@ namespace NToolGouraudShader
 
 		for (; row < height; ++row)
 		{
-			StoreRow(*this, row, left, right);
+			StoreRow(*this, rows[row], left, right);
 			left.Advance(1);
 			right.Advance(1);
 		}
+
+		return false;
 	}
 
 	// Original function: FUN_0049a12f.
 	void CGouraudShader::XShade_VertexColor_Alpha()
 	{
-		l_SetupAndClip();
+		if (SetupAndSubmit(3, nullptr))
+		{
+
+			return;
+		}
 
 		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_VertexColor_Alpha_32Bit();
@@ -395,7 +410,11 @@ namespace NToolGouraudShader
 	// Original function: FUN_0049a5f0.
 	void CGouraudShader::XShade_VertexColor()
 	{
-		l_SetupAndClip();
+		if (SetupAndSubmit(1, nullptr))
+		{
+
+			return;
+		}
 
 		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_VertexColor_32Bit();
@@ -440,7 +459,11 @@ namespace NToolGouraudShader
 				vertex.brightness = std::max<I>(vertex.brightness, 5);
 			}
 
-		l_SetupAndClip();
+		if (SetupAndSubmit(4, nullptr))
+		{
+
+			return;
+		}
 
 		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_SSE2_32Bit();
@@ -461,7 +484,11 @@ namespace NToolGouraudShader
 				vertex.brightness = std::max<I>(vertex.brightness, 5);
 			}
 
-		l_SetupAndClip();
+		if (SetupAndSubmit(6, nullptr))
+		{
+
+			return;
+		}
 
 		if (bitmap->GetBytesPerPixel() == 4)
 			XShade_Alpha_SSE2_32Bit();

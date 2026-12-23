@@ -18,7 +18,7 @@ namespace NRemaster::Rendering
 		CTerrainRenderer(const CTerrainRenderer&) = delete;
 		CTerrainRenderer& operator=(const CTerrainRenderer&) = delete;
 		bool Begin(NXBasics::CBitmap* bitmap, CBitmapRenderer& bitmaps);
-		bool Submit(const NToolGouraudShader::CGouraudShader& shader, const NToolGouraudShader::SScanline* rows, std::uint32_t mode);
+		bool Submit(const NToolGouraudShader::CGouraudShader& shader, const NToolGouraudShader::SScanline* rows, std::uint32_t mode, bool middleOnLeft = false);
 		void End();
 
 	  private:

@@ -1,3 +1,4 @@
+#include "RendererFrameProfile.h"
 #include "platform/Clock.h"
 #include "C2EngineDisplayAccess.h"
 #include "XPalette.h"
@@ -406,6 +407,8 @@ namespace NC2InGameGuiOverviewDisplay
 	// Original function: FUN_004ce60e; XGui_BE_Element_Draw.
 	void WorldOverviewElement_Draw(void* element, NXBasics::CBitmap* bitmap, NXBasics::SRectangle* rectangle)
 	{
+		const NRemaster::Rendering::CFramePhaseScope minimapProfile(NRemaster::Rendering::EFramePhase::Minimap);
+
 		if (OverviewDisplay_Read<std::uint8_t>(element, offsetof(SOverviewElementStorage, state.flagsAndMarkers) + 0) != 0)
 		{
 			WorldOverviewElement_RedrawAll(element);

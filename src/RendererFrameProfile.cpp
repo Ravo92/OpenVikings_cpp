@@ -87,7 +87,7 @@ namespace NRemaster::Rendering
 		profile.phaseStarted = profile.phase == EFramePhase::Count ? 0 : ReadClock();
 	}
 
-	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, std::uint32_t presentStatus) noexcept
+	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, bool vsync, std::uint32_t presentStatus) noexcept
 	{
 		auto& profile = gFrameProfile;
 
@@ -116,7 +116,7 @@ namespace NRemaster::Rendering
 				return static_cast<double>(profile.ticks[static_cast<std::size_t>(phase)]) * profile.millisecondsPerTick;
 			};
 			const auto other = frameTicks > phaseTicks ? frameTicks - phaseTicks : 0;
-			Logging::Event(Logging::ECategory::Renderer, "frame_profile", "revision=36 frame=%llu size=%dx%d hardware_world=%u hardware_hud=%u video=%u verify=%u frame_ms=%.3f terrain_ms=%.3f terrain_inputs_ms=%.3f terrain_submit_ms=%.3f sprites_ms=%.3f readback_ms=%.3f readback_queue_ms=%.3f present_ms=%.3f other_ms=%.3f present=0x%08X", static_cast<unsigned long long>(++profile.frame), width, height, static_cast<unsigned>(hardwareWorld), static_cast<unsigned>(hardwareHud), static_cast<unsigned>(video), static_cast<unsigned>(verify), static_cast<double>(frameTicks) * profile.millisecondsPerTick, ms(EFramePhase::Terrain), ms(EFramePhase::TerrainInputs), ms(EFramePhase::TerrainSubmit), ms(EFramePhase::Sprites), ms(EFramePhase::Readback), ms(EFramePhase::ReadbackQueue), ms(EFramePhase::Present), static_cast<double>(other) * profile.millisecondsPerTick, static_cast<unsigned>(presentStatus));
+			Logging::Event(Logging::ECategory::Renderer, "frame_profile", "revision=38 frame=%llu size=%dx%d hardware_world=%u hardware_hud=%u video=%u verify=%u frame_ms=%.3f terrain_ms=%.3f terrain_inputs_ms=%.3f terrain_submit_ms=%.3f sprites_ms=%.3f readback_ms=%.3f readback_queue_ms=%.3f present_ms=%.3f game_logic_ms=%.3f gui_ms=%.3f world_setup_ms=%.3f static_update_ms=%.3f world_copy_ms=%.3f foreground_ms=%.3f downsample_ms=%.3f minimap_ms=%.3f frame_capture_ms=%.3f presentation_setup_ms=%.3f other_ms=%.3f vsync=%u present=0x%08X", static_cast<unsigned long long>(++profile.frame), width, height, static_cast<unsigned>(hardwareWorld), static_cast<unsigned>(hardwareHud), static_cast<unsigned>(video), static_cast<unsigned>(verify), static_cast<double>(frameTicks) * profile.millisecondsPerTick, ms(EFramePhase::Terrain), ms(EFramePhase::TerrainInputs), ms(EFramePhase::TerrainSubmit), ms(EFramePhase::Sprites), ms(EFramePhase::Readback), ms(EFramePhase::ReadbackQueue), ms(EFramePhase::Present), ms(EFramePhase::GameLogic), ms(EFramePhase::Gui), ms(EFramePhase::WorldSetup), ms(EFramePhase::StaticUpdate), ms(EFramePhase::WorldCopy), ms(EFramePhase::Foreground), ms(EFramePhase::Downsample), ms(EFramePhase::Minimap), ms(EFramePhase::FrameCapture), ms(EFramePhase::PresentationSetup), static_cast<double>(other) * profile.millisecondsPerTick, static_cast<unsigned>(vsync), static_cast<unsigned>(presentStatus));
 		}
 
 		profile.ticks = { };

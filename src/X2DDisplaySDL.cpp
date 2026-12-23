@@ -1,5 +1,6 @@
 #include "X2DDisplay.h"
 #include "X2DApplication.h"
+#include "MasterPropertyManager.h"
 #include "XBitmap.h"
 #include "XMMouseManager.h"
 #include "XPixelFormatConverter.h"
@@ -17,7 +18,7 @@ namespace NXSys2DApp
 		// Textures in frames must be destroyed before the renderer.
 		Renderer renderer;
 		NRemaster::Rendering::CSDLFrameRenderer frames;
-		bool vsync = false;
+		bool vsync = false, limitWithoutVSync = false;
 		Uint64 lastFrameStart = 0;
 
 		explicit SGraphics(Renderer device) : renderer(std::move(device)), frames(*renderer)
@@ -51,7 +52,34 @@ namespace NXSys2DApp
 			return false;
 		}
 
-		mGraphics->vsync = SDL_SetRenderVSync(mGraphics->renderer.get(), 1);
+		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+
+		return SetVSync(properties == nullptr || properties->Property_GetIntegerValue("gfx_vsync", 1) != 0);
+	}
+
+	bool CDisplay::SetVSync(bool enabled)
+	{
+		if (!mGraphics)
+			return false;
+
+		auto& graphics = *mGraphics;
+
+		if (graphics.vsync != enabled)
+		{
+			if (SDL_SetRenderVSync(graphics.renderer.get(), enabled ? 1 : 0))
+			{
+				graphics.vsync = enabled;
+			}
+			else if (!enabled)
+			{
+				SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Could not disable VSync: %s", SDL_GetError());
+				return false;
+			}
+		}
+
+		// Cap only when synchronization was requested but the backend cannot supply it.
+		graphics.limitWithoutVSync = enabled && !graphics.vsync;
+		graphics.lastFrameStart = 0;
 
 		return true;
 	}
@@ -85,7 +113,7 @@ namespace NXSys2DApp
 			return;
 		}
 
-		if (!mGraphics->vsync)
+		if (mGraphics->limitWithoutVSync)
 		{
 			constexpr Uint64 frameInterval = SDL_NS_PER_SECOND / 60;
 			const auto elapsed = SDL_GetTicksNS() - mGraphics->lastFrameStart;
