@@ -11,7 +11,10 @@
 #include "MasterPropertyManager.h"
 
 #include <d3d11.h>
-#include <d3dcompiler.h>
+#include "gPresentationShaderVS.h"
+#include "gPresentationShaderPS.h"
+#include "gPresentationShaderHudPS.h"
+#include "gPackedPresentationShaderPS.h"
 #include <dxgi1_2.h>
 #include <algorithm>
 #include <chrono>
@@ -45,34 +48,6 @@ namespace
 		return false;
 	}
 
-	// The game renderer supplies one opaque image. A fullscreen triangle
-	// presents it without changing the monitor mode or the game's pixel formats.
-	constexpr char PresentationShader[] = R"(
-Texture2D image : register(t0);
-SamplerState imageSampler : register(s0);
-struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
-Vertex VS(uint id : SV_VertexID) {
-    Vertex v;
-    v.uv = float2((id << 1) & 2, id & 2);
-    v.position = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    return v;
-}
-float4 PS(Vertex v) : SV_Target { return float4(image.Sample(imageSampler, v.uv).rgb, 1); }
-float4 HudPS(Vertex v) : SV_Target {
-    float4 color = image.Sample(imageSampler, v.uv);
-    return float4(color.rgb, 1 - color.a);
-}
-)";
-
-	// Convert exact packed channels to the same UNORM format as the software upload.
-	// The existing presentation shader and sampler perform the final scaling.
-	constexpr char PackedPresentationShader[] = R"(
-Texture2D<uint> image : register(t0);
-float4 PS(float4 position : SV_Position) : SV_Target {
-    uint color = image.Load(int3(int2(position.xy), 0));
-    return float4((color >> 16) & 255, (color >> 8) & 255, color & 255, color >> 24) / 255.0;
-}
-)";
 }
 
 namespace NXSys2DApp
@@ -299,7 +274,9 @@ namespace NXSys2DApp
 			graphics.verifyRenderInfo = properties->Property_GetIntegerValue("gfx_renderer_verify") != 0;
 		}
 
-		NRemaster::Rendering::EnableFrameProfile(properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0);
+		const bool profileFrames = properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0;
+		NRemaster::Rendering::EnableFrameProfile(profileFrames);
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=38 enabled=%u verify=%u", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo));
 
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);
@@ -353,58 +330,16 @@ namespace NXSys2DApp
 		if (!CheckGraphics(result))
 			return false;
 
-		ID3DBlob* shader = nullptr;
-		ID3DBlob* errors = nullptr;
-		result = D3DCompile(PresentationShader, sizeof(PresentationShader) - 1, nullptr, nullptr, nullptr, "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreateVertexShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.vertexShader);
-
-		if (errors != nullptr)
-			OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
-
-		Release(errors);
-		Release(shader);
-
-		if (!CheckGraphics(result))
+		if (!CheckGraphics(graphics.device->CreateVertexShader(gPresentationShaderVS, sizeof(gPresentationShaderVS), nullptr, &graphics.vertexShader)))
 			return false;
 
-		result = D3DCompile(PresentationShader, sizeof(PresentationShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.pixelShader);
-
-		if (errors != nullptr)
-			OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
-
-		Release(errors);
-		Release(shader);
-
-		if (!CheckGraphics(result))
+		if (!CheckGraphics(graphics.device->CreatePixelShader(gPresentationShaderPS, sizeof(gPresentationShaderPS), nullptr, &graphics.pixelShader)))
 			return false;
 
-		result = D3DCompile(PresentationShader, sizeof(PresentationShader) - 1, nullptr, nullptr, nullptr, "HudPS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.hudShader);
-
-		if (errors != nullptr)
-			OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
-
-		Release(errors);
-		Release(shader);
-
-		if (!CheckGraphics(result))
+		if (!CheckGraphics(graphics.device->CreatePixelShader(gPresentationShaderHudPS, sizeof(gPresentationShaderHudPS), nullptr, &graphics.hudShader)))
 			return false;
 
-		result = D3DCompile(PackedPresentationShader, sizeof(PackedPresentationShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
-
-		if (SUCCEEDED(result))
-			result = graphics.device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &graphics.packedShader);
-
-		CheckGraphics(result);
-		Release(errors);
-		Release(shader);
+		CheckGraphics(graphics.device->CreatePixelShader(gPackedPresentationShaderPS, sizeof(gPackedPresentationShaderPS), nullptr, &graphics.packedShader));
 
 		D3D11_BLEND_DESC blend{ };
 		blend.RenderTarget[0].BlendEnable = TRUE;
@@ -748,6 +683,7 @@ namespace NXSys2DApp
 
 	bool CDisplay::Draw(const NRemaster::Rendering::SFrame& frame, const NRemaster::Rendering::SViewport& viewportArea)
 	{
+		NRemaster::Rendering::CFramePhaseScope presentationSetupProfile(NRemaster::Rendering::EFramePhase::PresentationSetup);
 		auto& graphics = *mGraphics;
 		const int frameWidth = frame.world.width;
 		const int frameHeight = frame.world.height;
@@ -820,6 +756,8 @@ namespace NXSys2DApp
 
 		if (graphics.showRenderInfo)
 			DrawRenderInfo(area, hardwareWorld, showHud, hudImage != nullptr);
+
+		presentationSetupProfile.End();
 
 		NRemaster::Rendering::CFramePhaseScope presentProfile(NRemaster::Rendering::EFramePhase::Present);
 		const HRESULT result = graphics.swapChain->Present(PresentSyncInterval, 0);

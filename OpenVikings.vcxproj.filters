@@ -1842,4 +1842,13 @@
     <ClCompile Include="src\RemasterHumanSprites.cpp"><Filter>Engine\Display</Filter></ClCompile>
     <ClInclude Include="src\RemasterHumanSprites.h"><Filter>Engine\Display</Filter></ClInclude>
   </ItemGroup>
+  <ItemGroup>
+    <None Include="src\render\shaders\HalfSizeShader.hlsl"><Filter>Core\Graphics</Filter></None>
+    <None Include="src\render\shaders\HudCompositeShader.hlsl"><Filter>Core\Graphics</Filter></None>
+    <None Include="src\render\shaders\PackedPresentationShader.hlsl"><Filter>Core\Graphics</Filter></None>
+    <None Include="src\render\shaders\PresentationShader.hlsl"><Filter>Core\Graphics</Filter></None>
+    <None Include="src\render\shaders\SpriteShader.hlsl"><Filter>Core\Graphics</Filter></None>
+    <None Include="src\render\shaders\TerrainShader.hlsl"><Filter>Core\Graphics</Filter></None>
+    <None Include="src\render\shaders\TileShader.hlsl"><Filter>Core\Graphics</Filter></None>
+  </ItemGroup>
 </Project>

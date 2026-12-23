@@ -116,6 +116,6 @@ namespace NRemaster::Rendering
 		struct SState;
 		std::unique_ptr<SState> mState;
 		bool MaintainJournal(std::size_t commands, std::size_t bytes, const std::vector<SReplayAsset>* assets = nullptr, bool atPresentation = false);
-		bool FinishPendingCheckpoint(bool waitForStaging = false);
+		bool FinishPendingCheckpoint(bool waitForStaging = false, bool atPresentation = false);
 	};
 }

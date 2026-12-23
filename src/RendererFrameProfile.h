@@ -6,6 +6,16 @@ namespace NRemaster::Rendering
 {
 	enum class EFramePhase : std::uint8_t
 	{
+		GameLogic,
+		Gui,
+		WorldSetup,
+		StaticUpdate,
+		WorldCopy,
+		Foreground,
+		Downsample,
+		Minimap,
+		FrameCapture,
+		PresentationSetup,
 		Terrain,
 		TerrainInputs,
 		TerrainSubmit,

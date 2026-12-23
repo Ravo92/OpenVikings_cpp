@@ -1,3 +1,4 @@
+#include "RendererFrameProfile.h"
 #include "render/SpriteSubmission.h"
 #include "render/TerrainSubmission.h"
 #include "ApplicationGlobals.h"
@@ -1335,7 +1336,7 @@ namespace NC2E2
 		Display_WriteField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
 
 		if (gCachedScrollDisplay == display)
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=36 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=38 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
 	}
 
 	// Original function: FUN_0048150e
@@ -1836,12 +1837,25 @@ namespace NC2E2
 	// Original function: FUN_0048162f; C2DEngineDisplay::DE_UpdateDisplay.
 	void Display_UpdateDisplay(void* display)
 	{
+		NRemaster::Rendering::CFramePhaseScope worldSetupProfile(NRemaster::Rendering::EFramePhase::WorldSetup);
 		Display_UpdateEarthquake(display);
 		Display_SetMapRectangle(display, Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::WantedWorldPixelX), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::WantedWorldPixelY));
 		Display_Highlighting_CheckUpdate(display);
+		worldSetupProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope staticUpdateProfile(NRemaster::Rendering::EFramePhase::StaticUpdate);
 		Display_DoUpdateStatic(display, Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::WantedWorldPixelX), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::WantedWorldPixelY));
+		staticUpdateProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope worldCopyProfile(NRemaster::Rendering::EFramePhase::WorldCopy);
 		Display_CopyStaticBitmap(display);
+		worldCopyProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope foregroundProfile(NRemaster::Rendering::EFramePhase::Foreground);
 		Display_DrawForeground(display);
+		foregroundProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope downsampleProfile(NRemaster::Rendering::EFramePhase::Downsample);
 		auto* workBitmap = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
 		auto* outputBitmap = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DestinationBitmap);
 

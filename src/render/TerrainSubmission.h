@@ -11,6 +11,7 @@ namespace NToolGouraudShader
 {
 	class CGouraudShader;
 	struct SScanline;
+	struct SVertex;
 }
 
 namespace NRemaster::Rendering
@@ -23,6 +24,7 @@ namespace NRemaster::Rendering
 
 	// Remaster-only services; no serialized or original runtime layouts change.
 	bool IsHardwareRendererSelected();
+	bool SubmitHardwareTriangle(const NToolGouraudShader::CGouraudShader& shader, const NToolGouraudShader::SVertex& a, const NToolGouraudShader::SVertex& b, const NToolGouraudShader::SVertex& c, bool middleOnLeft, std::uint32_t mode);
 	bool SubmitHardwareTerrain(const NToolGouraudShader::CGouraudShader& shader, const NToolGouraudShader::SScanline* rows, std::uint32_t mode);
 
 	class CTerrainRenderer;

@@ -378,6 +378,35 @@
     <TargetName>OpenVikingsEngine</TargetName>
   </PropertyGroup>
   <Import Project="OpenVikings.Build.props" />
+  <ItemGroup>
+    <None Include="src\render\shaders\HalfSizeShader.hlsl" />
+    <None Include="src\render\shaders\HudCompositeShader.hlsl" />
+    <None Include="src\render\shaders\PackedPresentationShader.hlsl" />
+    <None Include="src\render\shaders\PresentationShader.hlsl" />
+    <None Include="src\render\shaders\SpriteShader.hlsl" />
+    <None Include="src\render\shaders\TerrainShader.hlsl" />
+    <None Include="src\render\shaders\TileShader.hlsl" />
+    <OpenVikingsShader Include="gHalfSizeShaderCS"><Source>src\render\shaders\HalfSizeShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gTileShaderCS"><Source>src\render\shaders\TileShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gHudCompositeShaderCS"><Source>src\render\shaders\HudCompositeShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gSpriteShaderCS"><Source>src\render\shaders\SpriteShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gSpriteShaderCSColumns"><Source>src\render\shaders\SpriteShader.hlsl</Source><Entry>CSColumns</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gTerrainShaderCS"><Source>src\render\shaders\TerrainShader.hlsl</Source><Entry>CS</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gTerrainShaderCSTriangle"><Source>src\render\shaders\TerrainShader.hlsl</Source><Entry>CSTriangle</Entry><Profile>cs_5_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gPresentationShaderVS"><Source>src\render\shaders\PresentationShader.hlsl</Source><Entry>VS</Entry><Profile>vs_4_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gPresentationShaderPS"><Source>src\render\shaders\PresentationShader.hlsl</Source><Entry>PS</Entry><Profile>ps_4_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gPresentationShaderHudPS"><Source>src\render\shaders\PresentationShader.hlsl</Source><Entry>HudPS</Entry><Profile>ps_4_0</Profile></OpenVikingsShader>
+    <OpenVikingsShader Include="gPackedPresentationShaderPS"><Source>src\render\shaders\PackedPresentationShader.hlsl</Source><Entry>PS</Entry><Profile>ps_4_0</Profile></OpenVikingsShader>
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(IntDir)shaders;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <Target Name="CompileOpenVikingsShaders" BeforeTargets="ClCompile" Inputs="%(OpenVikingsShader.Source);$(MSBuildProjectFullPath)" Outputs="$(IntDir)shaders\%(OpenVikingsShader.Identity).h">
+    <MakeDir Directories="$(IntDir)shaders" />
+    <Exec Command="&quot;$(WindowsSDK_ExecutablePath_x64.Split(';')[0])\fxc.exe&quot; /nologo /Ges /T %(OpenVikingsShader.Profile) /E %(OpenVikingsShader.Entry) /Vn %(OpenVikingsShader.Identity) /Fh &quot;$(IntDir)shaders\%(OpenVikingsShader.Identity).h&quot; &quot;%(OpenVikingsShader.Source)&quot;" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="Exists('$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets') and '$(_ZVcpkgCurrentInstalledDir)'==''" />
   <ImportGroup Label="ExtensionTargets">

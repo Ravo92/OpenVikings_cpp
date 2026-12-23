@@ -15,7 +15,8 @@
 #include "XPixelFormatConverter.h"
 
 #include <d3d11.h>
-#include <d3dcompiler.h>
+#include "gTerrainShaderCS.h"
+#include "gTerrainShaderCSTriangle.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstring>
@@ -33,72 +34,6 @@ namespace NRemaster::Rendering
 		CTerrainRenderer* gActiveTerrain = nullptr;
 		constexpr UINT MaximumScanlineBufferBytes = 32u * 1024u * 1024u;
 		constexpr std::size_t MaximumCachedInputs = 128;
-
-		// Integer pixel arithmetic deliberately follows Shade in GouraudShader.cpp.
-		// Scan conversion, clipping and triangle order remain on the original path.
-		constexpr char TerrainShader[] = R"(
-struct Row { int x; int width; int2 attributes[6]; };
-StructuredBuffer<Row> rows : register(t0);
-Buffer<uint> texels : register(t1);
-Buffer<uint> coverage : register(t2);
-Buffer<uint> palette : register(t3);
-RWTexture2D<uint> output : register(u0);
-cbuffer Command : register(b0) {
-    uint baseRow, rowCount, firstY, mode;
-    uint4 masks;
-    uint4 shifts;
-    int4 origin;
-};
-int advance(int value, int delta, uint pixel) { return asint(asuint(value) + asuint(delta) * pixel); }
-uint shadeChannel(uint color, int light, int delta, uint pixel) {
-    int packed = clamp(advance((light << 16) >> 16, (delta << 16) >> 16, pixel), -32768, 32767);
-    return min((((color >> 4) * asuint(packed)) & 65535u) >> 7, 255u);
-}
-[numthreads(64, 1, 1)]
-void CS(uint3 id : SV_DispatchThreadID) {
-    if (id.y >= rowCount) return;
-    Row row = rows[baseRow + id.y];
-    if (id.x >= (uint)max(row.width, 0)) return;
-    bool vertexColor = (mode & 1) != 0, alpha = (mode & 2) != 0, simd = (mode & 4) != 0;
-    int u = advance(row.attributes[0].x, row.attributes[0].y, id.x);
-    int v = advance(row.attributes[1].x, row.attributes[1].y, id.x);
-    uint offset = simd ? (asuint(u) >> 16) | ((asuint(v) >> 16) << 8) : asuint((v >> 8) & ~255) + asuint(u >> 16);
-    uint color = palette[texels[offset]];
-    uint2 position = uint2(row.x + id.x, firstY + id.y) + uint2(origin.xy);
-    uint old = alpha ? output[position] : 0;
-    uint a = alpha ? coverage[offset] : 0;
-    uint result = 0;
-    int light = advance(row.attributes[2].x >> 7, row.attributes[2].y >> 7, id.x);
-    for (uint i = 0; i < (simd ? 4u : 3u); ++i) {
-        uint c = (color >> (i * 8)) & 255;
-        uint channel;
-        if (simd) {
-            channel = shadeChannel(c, row.attributes[2].x >> 12, row.attributes[2].y >> 12, id.x);
-            if (alpha) channel = min(channel * a + ((old >> (i * 8)) & 255) * (256 - a), 65535u) >> 8;
-            result |= channel << (i * 8);
-        } else {
-            uint product = c * asuint(light);
-            channel = product >> 16;
-            if (vertexColor) {
-                int vertex = advance(row.attributes[5 - i].x >> 8, row.attributes[5 - i].y >> 8, id.x);
-                channel = min((channel * asuint(vertex)) >> 15, 255u);
-                if (alpha) channel = ((((old & masks[i]) >> (shifts[i] & 31)) * (255 - a)) + channel * a) >> 8;
-                result |= channel << (shifts[i] & 31);
-            } else if (alpha) {
-                uint packed = asuint(light) > 65536 ? (channel > 255 ? masks[i] : channel << (shifts[i] & 31)) : product >> ((16 - shifts[i]) & 31);
-                uint blended = ((old & masks[i]) * (255 - a) + packed * a) >> 8;
-                if (i != 0) blended &= masks[i];
-                result += blended;
-            } else if (asuint(light) > 65536) {
-                result |= channel > 255 ? masks[i] : channel << (shifts[i] & 31);
-            } else {
-                result |= channel << (shifts[i] & 31);
-            }
-        }
-    }
-    output[position] = result;
-}
-)";
 
 		bool Check(HRESULT result, const char* operation)
 		{
@@ -118,6 +53,25 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			CGouraudShader shader;
 			std::uint32_t baseRow, mode, maxWidth;
 			NXBasics::SRectangle dirty;
+			bool triangle, middleOnLeft;
+
+			void Replay(NXBasics::CBitmap* destination, const std::vector<SScanline>& rows) const
+			{
+				auto copy = shader;
+				copy.bitmap = destination;
+
+				if (triangle)
+				{
+					// Recovery can run while the caller still owns the original scanline table.
+					static thread_local SScanline scratch[1400];
+					copy.SetupAndSubmit(mode, scratch);
+					ShadeSoftwarePrepared(copy, scratch, mode);
+				}
+				else
+				{
+					ShadeSoftwarePrepared(copy, rows.data() + baseRow, mode);
+				}
+			}
 		};
 
 		struct SInput
@@ -129,7 +83,8 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		struct SCachedInput
 		{
-			std::vector<std::uint8_t> bytes;
+			SReplayAsset asset;
+			const void* pixels;
 			ComPtr<ID3D11ShaderResourceView> view;
 			DXGI_FORMAT format;
 			UINT stride;
@@ -141,6 +96,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			std::uint32_t baseRow, rowCount, firstY, mode;
 			std::uint32_t masks[4], shifts[4];
 			std::int32_t origin[4];
+			SVertex vertices[3];
 		};
 
 		struct SDispatch
@@ -148,20 +104,19 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			SConstants constants;
 			ID3D11ShaderResourceView* inputs[4];
 			UINT groupsX;
+			ID3D11ComputeShader* kernel;
 		};
 
 		struct SReplay
 		{
 			std::vector<SCommand> commands;
 			std::vector<SScanline> rows;
-			std::vector<std::vector<std::uint8_t>> textures;
-			std::vector<std::unique_ptr<NXBasics::CPalette>> palettes;
 		};
 
-		static_assert(sizeof(SConstants) == 64);
+		static_assert(sizeof(SConstants) == 160);
 		ComPtr<ID3D11Device> device;
 		ComPtr<ID3D11DeviceContext> context;
-		ComPtr<ID3D11ComputeShader> shader;
+		ComPtr<ID3D11ComputeShader> shader, triangleShader;
 		ComPtr<ID3D11Buffer> constants;
 		ComPtr<ID3D11Buffer> scanlineBuffer;
 		ComPtr<ID3D11ShaderResourceView> scanlineView;
@@ -173,9 +128,10 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		std::vector<SScanline> rows;
 		NXBasics::CBitmap* bitmap = nullptr;
 		bool disabled = false;
-		bool reuseInputs = true, scanlineGrowthFailed = false;
+		bool gpuRows = true, reuseInputs = true, scanlineGrowthFailed = false;
 		ULONGLONG summaryStart = 0, renderMilliseconds = 0;
 		std::uint64_t completedPasses = 0, completedCommands = 0;
+		std::uint64_t triangles = 0, rasterRows = 0;
 		std::uint64_t scanlineUpdates = 0, scanlineAllocations = 0, immutableScanlines = 0, scanlineBytes = 0;
 		std::uint64_t assetHits = 0, assetUploads = 0, assetUploadBytes = 0, assetEvictions = 0;
 
@@ -183,16 +139,6 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		{
 			if (shader != nullptr)
 				return true;
-
-			ComPtr<ID3DBlob> code, errors;
-
-			if (!Check(D3DCompile(TerrainShader, sizeof(TerrainShader) - 1, "HardwareTerrainRenderer", nullptr, nullptr, "CS", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &errors), "compile"))
-			{
-				if (errors != nullptr)
-					Logging::Event(Logging::ECategory::Renderer, "terrain_shader_error", "%s", static_cast<const char*>(errors->GetBufferPointer()));
-
-				return false;
-			}
 
 			D3D11_BUFFER_DESC buffer{ };
 			buffer.ByteWidth = sizeof(SConstants);
@@ -202,10 +148,10 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (!Check(device->CreateBuffer(&buffer, nullptr, &constants), "constants"))
 				return false;
 
-			if (!Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "shader"))
+			if (!Check(device->CreateComputeShader(gTerrainShaderCS, sizeof(gTerrainShaderCS), nullptr, &shader), "shader"))
 				return false;
 
-			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "revision=36 feature_level=0x%X reuse_inputs=%u", static_cast<unsigned>(device->GetFeatureLevel()), static_cast<unsigned>(reuseInputs));
+			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "revision=38 feature_level=0x%X gpu_rows=%u reuse_inputs=%u", static_cast<unsigned>(device->GetFeatureLevel()), static_cast<unsigned>(gpuRows), static_cast<unsigned>(reuseInputs));
 
 			return true;
 		}
@@ -280,7 +226,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 					else
 					{
 						scanlineGrowthFailed = true;
-						Logging::Event(Logging::ECategory::Renderer, "terrain_scanline_reuse_unavailable", "revision=36 requested_bytes=%u; using immutable inputs for larger passes", capacity);
+						Logging::Event(Logging::ECategory::Renderer, "terrain_scanline_reuse_unavailable", "revision=38 requested_bytes=%u; using immutable inputs for larger passes", capacity);
 					}
 				}
 
@@ -300,21 +246,44 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			return MakeInput(rows.data(), bytes, DXGI_FORMAT_UNKNOWN, sizeof(SScanline));
 		}
 
-		ComPtr<ID3D11ShaderResourceView> MakeAssetInput(const void* source, const void* data, UINT bytes, DXGI_FORMAT format, UINT stride)
+		ComPtr<ID3D11ShaderResourceView> MakeAssetInput(const void* source, const NXBasics::CPalette* palette, SReplayAsset& asset)
 		{
+			const UINT bytes = palette != nullptr ? 1024u : 65536u;
+			const UINT stride = palette != nullptr ? 4u : 1u;
+			const auto format = palette != nullptr ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R8_UINT;
+
 			if (reuseInputs)
 			{
 				auto found = cachedInputs.find(source);
 
 				// An address can survive a palette update or be recycled for a new texture.
 
-				if (found != cachedInputs.end() && found->second.format == format && found->second.stride == stride && found->second.bytes.size() == bytes && std::memcmp(found->second.bytes.data(), data, bytes) == 0)
+				if (found != cachedInputs.end() && found->second.format == format && found->second.stride == stride && std::memcmp(found->second.pixels, source, bytes) == 0)
 				{
 					found->second.lastUse = ++inputUse;
 					++assetHits;
+					asset = found->second.asset;
 
 					return found->second.view;
 				}
+			}
+
+			// Share one immutable snapshot between the cache and every pending replay.
+			// A replacement or LRU eviction only releases the cache's reference.
+			const void* data;
+
+			if (palette != nullptr)
+			{
+				auto copy = std::make_shared<NXBasics::CPalette>(*palette);
+				data = copy->GetColorData();
+				asset = { std::move(copy), sizeof(NXBasics::CPalette) };
+			}
+			else
+			{
+				const auto* first = static_cast<const std::uint8_t*>(source);
+				auto copy = std::make_shared<std::vector<std::uint8_t>>(first, first + bytes);
+				data = copy->data();
+				asset = { std::shared_ptr<const void>(copy, data), bytes };
 			}
 
 			auto view = MakeInput(data, bytes, format, stride);
@@ -329,8 +298,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			{
 				try
 				{
-					const auto* first = static_cast<const std::uint8_t*>(data);
-					SCachedInput input{ std::vector<std::uint8_t>(first, first + bytes), view, format, stride, ++inputUse };
+					SCachedInput input{ asset, data, view, format, stride, ++inputUse };
 
 					if (cachedInputs.size() >= MaximumCachedInputs && cachedInputs.find(source) == cachedInputs.end())
 					{
@@ -383,15 +351,19 @@ void CS(uint3 id : SV_DispatchThreadID) {
 				return false;
 
 			CFramePhaseScope inputProfile(EFramePhase::TerrainInputs);
-			auto scanlines = MakeScanlineInput(static_cast<UINT>(rows.size() * sizeof(SScanline)));
+			ComPtr<ID3D11ShaderResourceView> scanlines;
 
-			if (scanlines == nullptr)
+			if (!rows.empty())
+				scanlines = MakeScanlineInput(static_cast<UINT>(rows.size() * sizeof(SScanline)));
+
+			if (!rows.empty() && scanlines == nullptr)
 				return false;
 
 			// Keep replay inputs alive after the terrain pass and across asset destruction.
 			auto replay = std::make_shared<SReplay>();
 			replay->commands = commands;
 			replay->rows = rows;
+			SReplayInfo info;
 			std::vector<SInput> textures, palettes;
 			const auto missing = (std::numeric_limits<std::size_t>::max)();
 			const auto input = [&](std::vector<SInput>& inputs, const void* source, const NXBasics::CPalette* palette) -> std::size_t
@@ -402,31 +374,17 @@ void CS(uint3 id : SV_DispatchThreadID) {
 						return i;
 				}
 
-				const void* snapshot;
-				const void* upload;
+				if (palette == nullptr && !IsTexture(source))
+					return missing;
 
-				if (palette != nullptr)
-				{
-					auto& copy = replay->palettes.emplace_back(std::make_unique<NXBasics::CPalette>(*palette));
-					snapshot = copy.get();
-					upload = copy->GetColorData();
-				}
-				else
-				{
-					if (!IsTexture(source))
-						return missing;
-
-					const auto* pixels = static_cast<const std::uint8_t*>(source);
-					snapshot = replay->textures.emplace_back(pixels, pixels + 65536).data();
-					upload = snapshot;
-				}
-
-				auto view = MakeAssetInput(source, upload, palette != nullptr ? 1024 : 65536, palette != nullptr ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R8_UINT, palette != nullptr ? 4 : 1);
+				SReplayAsset asset;
+				auto view = MakeAssetInput(source, palette, asset);
 
 				if (view == nullptr)
 					return missing;
 
-				inputs.push_back({ source, snapshot, std::move(view) });
+				inputs.push_back({ source, asset.owner.get(), std::move(view) });
+				info.assets.push_back(std::move(asset));
 
 				return inputs.size() - 1;
 			};
@@ -434,6 +392,16 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			std::vector<SDispatch> dispatches;
 			dispatches.reserve(commands.size());
 			auto dirty = commands.front().dirty;
+			std::uint64_t triangleCount = 0, rowCount = 0;
+
+			SConstants common{ };
+
+			for (UINT i = 0; i < 3; ++i)
+			{
+				const UINT channel = 2 - i;
+				common.masks[i] = NC2Lifetime::Read<UINT>(NXBasics::g32BitPixelConverter, NC2Layout::TrueColorConverterOffset::RedMask + channel * 4);
+				common.shifts[i] = i == 0 ? 0 : NC2Lifetime::Read<UINT>(NXBasics::g32BitPixelConverter, NC2Layout::TrueColorConverterOffset::RedLeftShift + channel * 4);
+			}
 
 			for (auto& command : replay->commands)
 			{
@@ -449,31 +417,39 @@ void CS(uint3 id : SV_DispatchThreadID) {
 				command.shader.alphaTexture = alpha ? static_cast<const std::uint8_t*>(textures[coverage].snapshot) : nullptr;
 				command.shader.palette = const_cast<NXBasics::CPalette*>(static_cast<const NXBasics::CPalette*>(palettes[palette].snapshot));
 
-				SConstants data{ command.baseRow, static_cast<UINT>(command.shader.height), static_cast<UINT>(command.shader.firstY), command.mode, { }, { }, { target.view.x, target.view.y, 0, 0 } };
+				auto data = common;
+				data.baseRow = command.baseRow;
+				data.rowCount = static_cast<UINT>(command.shader.height);
+				data.firstY = static_cast<UINT>(command.shader.firstY);
+				data.mode = command.mode;
+				data.origin[0] = target.view.x;
+				data.origin[1] = target.view.y;
+				data.origin[2] = command.shader.clipRight;
+				data.origin[3] = command.middleOnLeft ? 1 : 0;
 
-				for (UINT i = 0; i < 3; ++i)
+				if (command.triangle)
 				{
-					const UINT channel = 2 - i;
-					data.masks[i] = NC2Lifetime::Read<UINT>(NXBasics::g32BitPixelConverter, NC2Layout::TrueColorConverterOffset::RedMask + channel * 4);
-					data.shifts[i] = i == 0 ? 0 : NC2Lifetime::Read<UINT>(NXBasics::g32BitPixelConverter, NC2Layout::TrueColorConverterOffset::RedLeftShift + channel * 4);
+					if (triangleShader == nullptr)
+						return false;
+
+					std::memcpy(data.vertices, command.shader.vertices, sizeof(data.vertices));
+					++triangleCount;
+					rowCount += data.rowCount;
 				}
 
-				dispatches.push_back({ data, { scanlines.Get(), textures[texture].view.Get(), alpha ? textures[coverage].view.Get() : nullptr, palettes[palette].view.Get() }, (command.maxWidth + 63) / 64 });
+				dispatches.push_back({ data, { scanlines.Get(), textures[texture].view.Get(), alpha ? textures[coverage].view.Get() : nullptr, palettes[palette].view.Get() }, (command.maxWidth + 63) / 64, command.triangle ? triangleShader.Get() : shader.Get() });
 				dirty.CombineWith(command.dirty);
 			}
 
-			SReplayInfo info;
 			info.commands = info.terrain = commands.size();
-			info.extraBytes = rows.size() * sizeof(SScanline) + commands.size() * sizeof(SCommand) + textures.size() * 65536u + palettes.size() * sizeof(NXBasics::CPalette);
+			info.extraBytes = rows.size() * sizeof(SScanline) + commands.size() * sizeof(SCommand);
 			auto software = [root = target.root, view = target.view, replay]()
 			{
 				NXBasics::CBitmap alias(root, view);
 
 				for (const auto& command : replay->commands)
 				{
-					auto shader = command.shader;
-					shader.bitmap = &alias;
-					ShadeSoftwarePrepared(shader, replay->rows.data() + command.baseRow, command.mode);
+					command.Replay(&alias, replay->rows);
 				}
 			};
 
@@ -485,7 +461,8 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			CFramePhaseScope submitProfile(EFramePhase::TerrainSubmit);
 			ID3D11ShaderResourceView* empty = nullptr;
 			context->PSSetShaderResources(0, 1, &empty);
-			context->CSSetShader(shader.Get(), nullptr, 0);
+			ID3D11ComputeShader* active = nullptr;
+			ID3D11ShaderResourceView* const* boundInputs = nullptr;
 			ID3D11UnorderedAccessView* output = target.output;
 			ID3D11Buffer* constantBuffer = constants.Get();
 			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
@@ -493,11 +470,25 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 			for (const auto& dispatch : dispatches)
 			{
+				if (active != dispatch.kernel)
+				{
+					active = dispatch.kernel;
+					context->CSSetShader(active, nullptr, 0);
+				}
+
 				context->UpdateSubresource(constants.Get(), 0, nullptr, &dispatch.constants, 0, 0);
-				context->CSSetShaderResources(0, 4, dispatch.inputs);
+
+				if (boundInputs == nullptr || !std::equal(dispatch.inputs, dispatch.inputs + 4, boundInputs))
+				{
+					boundInputs = dispatch.inputs;
+					context->CSSetShaderResources(0, 4, boundInputs);
+				}
+
 				context->Dispatch(dispatch.groupsX, dispatch.constants.rowCount, 1);
 			}
 
+			triangles += triangleCount;
+			rasterRows += rowCount;
 			Unbind();
 			submitProfile.End();
 			bitmaps->CheckpointIfFull();
@@ -520,7 +511,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		{
 			for (auto& command : commands)
 			{
-				ShadeSoftwarePrepared(command.shader, rows.data() + command.baseRow, command.mode);
+				command.Replay(command.shader.bitmap, rows);
 			}
 		}
 	};
@@ -537,6 +528,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		mState->device = device;
 		mState->context = context;
 		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+		mState->gpuRows = properties == nullptr || properties->Property_GetIntegerValue("gfx_terrain_cpu_rows") == 0;
 		mState->reuseInputs = properties == nullptr || properties->Property_GetIntegerValue("gfx_terrain_immutable_inputs") == 0;
 	}
 
@@ -549,6 +541,19 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		if (mState->disabled || !bitmaps.IsUsable() || mState->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || rectangle.width > 16384 || rectangle.height > 16384 || bitmap->GetDepth() != 2 || bitmap->GetBytesPerPixel() != 4 || bitmap->GetStorageAddress() == nullptr)
 			return false;
 
+		// If the optional kernel is unavailable, submit CPU rows to the original GPU pixel path.
+
+		if (mState->gpuRows && mState->triangleShader == nullptr)
+		{
+			const auto result = mState->device->CreateComputeShader(gTerrainShaderCSTriangle, sizeof(gTerrainShaderCSTriangle), nullptr, &mState->triangleShader);
+
+			if (FAILED(result))
+			{
+				mState->gpuRows = false;
+				Logging::Event(Logging::ECategory::Renderer, "terrain_gpu_rows_unavailable", "revision=38 HRESULT=0x%08X", static_cast<unsigned>(result));
+			}
+		}
+
 		mState->bitmap = bitmap;
 		mState->bitmaps = &bitmaps;
 		bitmaps.BeginPass();
@@ -558,7 +563,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		return true;
 	}
 
-	bool CTerrainRenderer::Submit(const CGouraudShader& shader, const SScanline* rows, std::uint32_t mode)
+	bool CTerrainRenderer::Submit(const CGouraudShader& shader, const SScanline* rows, std::uint32_t mode, bool middleOnLeft)
 	{
 		if (shader.height <= shader.skipRows)
 			return true;
@@ -573,7 +578,33 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		UINT maxWidth = 0;
 		int left = shader.bitmap->GetRectangle().width, right = 0;
 
-		for (int index = shader.skipRows; index < shader.height; ++index)
+		if (rows == nullptr)
+		{
+			if (!mState->gpuRows)
+				return false;
+
+			// Only skip per-row validation when both edge and span interpolation
+			// stay inside the 16.16 domain and the complete 256x256 texture.
+			int low = shader.vertices[0].x, high = low;
+
+			for (const auto& vertex : shader.vertices)
+			{
+				if (vertex.x < -32768 || vertex.x > 32767 || vertex.y < -32768 || vertex.y > 32767 || static_cast<UINT>(vertex.u) > 255 || static_cast<UINT>(vertex.v) > 255)
+					return false;
+
+				low = (std::min)(low, vertex.x);
+				high = (std::max)(high, vertex.x);
+			}
+
+			if (high - low > 32767)
+				return false;
+
+			left = (std::max)(0, low);
+			right = (std::min)(shader.clipRight, high);
+			maxWidth = static_cast<UINT>((std::max)(0, right - left));
+		}
+
+		for (int index = shader.skipRows; rows != nullptr && index < shader.height; ++index)
 		{
 			const auto& row = rows[index];
 
@@ -606,11 +637,14 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		try
 		{
-			SState::SCommand command{ shader, static_cast<UINT>(mState->rows.size()), mode, maxWidth, { left, shader.firstY + shader.skipRows, right - left, shader.height - shader.skipRows } };
+			SState::SCommand command{ shader, static_cast<UINT>(mState->rows.size()), mode, maxWidth, { left, shader.firstY + shader.skipRows, right - left, shader.height - shader.skipRows }, rows == nullptr, middleOnLeft };
 			command.shader.firstY += shader.skipRows;
 			command.shader.height -= shader.skipRows;
 			command.shader.skipRows = 0;
-			mState->rows.insert(mState->rows.end(), rows + shader.skipRows, rows + shader.height);
+
+			if (rows != nullptr)
+				mState->rows.insert(mState->rows.end(), rows + shader.skipRows, rows + shader.height);
+
 			mState->commands.push_back(command);
 		}
 		catch (const std::bad_alloc&)
@@ -665,7 +699,8 @@ void CS(uint3 id : SV_DispatchThreadID) {
 			if (finished - mState->summaryStart >= 5000)
 			{
 				Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_summary", "passes=%llu commands=%llu submit_ms=%llu elapsed_ms=%llu", static_cast<unsigned long long>(mState->completedPasses), static_cast<unsigned long long>(mState->completedCommands), static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(finished - mState->summaryStart));
-				Logging::Event(Logging::ECategory::Renderer, "terrain_input_summary", "revision=36 reuse_inputs=%u scanline_updates=%llu scanline_allocations=%llu immutable_scanlines=%llu scanline_bytes=%llu scanline_capacity_bytes=%u asset_hits=%llu asset_uploads=%llu asset_upload_bytes=%llu asset_evictions=%llu retained_inputs=%zu", static_cast<unsigned>(mState->reuseInputs), static_cast<unsigned long long>(mState->scanlineUpdates), static_cast<unsigned long long>(mState->scanlineAllocations), static_cast<unsigned long long>(mState->immutableScanlines), static_cast<unsigned long long>(mState->scanlineBytes), mState->scanlineCapacity, static_cast<unsigned long long>(mState->assetHits), static_cast<unsigned long long>(mState->assetUploads), static_cast<unsigned long long>(mState->assetUploadBytes), static_cast<unsigned long long>(mState->assetEvictions), mState->cachedInputs.size());
+				Logging::Event(Logging::ECategory::Renderer, "terrain_input_summary", "revision=38 reuse_inputs=%u scanline_updates=%llu scanline_allocations=%llu immutable_scanlines=%llu scanline_bytes=%llu scanline_capacity_bytes=%u asset_hits=%llu asset_uploads=%llu asset_upload_bytes=%llu asset_evictions=%llu retained_inputs=%zu gpu_triangles=%llu gpu_rows=%llu", static_cast<unsigned>(mState->reuseInputs), static_cast<unsigned long long>(mState->scanlineUpdates), static_cast<unsigned long long>(mState->scanlineAllocations), static_cast<unsigned long long>(mState->immutableScanlines), static_cast<unsigned long long>(mState->scanlineBytes), mState->scanlineCapacity, static_cast<unsigned long long>(mState->assetHits), static_cast<unsigned long long>(mState->assetUploads), static_cast<unsigned long long>(mState->assetUploadBytes), static_cast<unsigned long long>(mState->assetEvictions), mState->cachedInputs.size(), static_cast<unsigned long long>(mState->triangles), static_cast<unsigned long long>(mState->rasterRows));
+				mState->triangles = mState->rasterRows = 0;
 				mState->scanlineUpdates = mState->scanlineAllocations = mState->immutableScanlines = mState->scanlineBytes = 0;
 				mState->assetHits = mState->assetUploads = mState->assetUploadBytes = mState->assetEvictions = 0;
 				mState->summaryStart = finished;
@@ -675,6 +710,19 @@ void CS(uint3 id : SV_DispatchThreadID) {
 
 		mState->commands.clear();
 		mState->rows.clear();
+	}
+
+	bool SubmitHardwareTriangle(const CGouraudShader& shader, const SVertex& a, const SVertex& b, const SVertex& c, bool middleOnLeft, std::uint32_t mode)
+	{
+		if (gActiveTerrain == nullptr || shader.bitmap->GetBytesPerPixel() != 4)
+			return false;
+
+		auto sorted = shader;
+		sorted.vertices[0] = a;
+		sorted.vertices[1] = b;
+		sorted.vertices[2] = c;
+
+		return gActiveTerrain->Submit(sorted, nullptr, mode, middleOnLeft);
 	}
 
 	bool SubmitHardwareTerrain(const CGouraudShader& shader, const SScanline* rows, std::uint32_t mode)
