@@ -52,7 +52,7 @@ Drag with the middle mouse button to pan. Enable edge scrolling in the in-game G
 
 For music, install the original `DataX/DM` folder including SGT scores, DLS banks and related files. CMake downloads a pinned dmusic revision and applies the same score fixes used on Windows. Set `-DOV_ENABLE_DMUSIC=OFF` for a build without that dependency. Linux currently omits Windows Waves reverb, CD audio and online multiplayer.
 
-SDL chooses the sound output format on Linux. Sound options still let you adjust effects volume and turn jingles on or off. If the graphics driver cannot enable VSync, the game caps presentation at 60 FPS.
+SDL chooses the sound output format on Linux. Sound options still let you adjust effects volume and turn jingles on or off. Linux uses a 60 FPS cap only when VSync is on and the driver cannot provide it.
 
 To exercise the game with your own files, add these configure options, adjusting paths and language as needed.
 
@@ -173,9 +173,13 @@ Options can be combined, for example `-log:network -log:ai -log:renderer`. Logs 
 
 AI logs record building plans and refusals, material requests, production, worker searches and assignments, family planning, recruitment, attack waves and failed routes. Snapshots include inventories, construction progress, workplaces, inhabitants, targets and pending commands. The renderer log records graphics initialization and errors, display/texture changes and periodic frame-rate summaries. Network logging records the existing protocol diagnostics.
 
-Use `-gfx_render_info:1` to show render statistics in the upper-right corner. The panel updates four times per second and shows FPS, the latest frame time and the average and peak frame times for the sample. It also shows the actual world and HUD rendering paths, render and output dimensions, VSync and verification status. It works independently of `-log:renderer`.
+VSync is on by default. Change it in **Options > Graphics** while playing, or start with `-gfx_vsync:0` to turn it off from the main menu onward. The game saves changes made in the graphics menu.
 
-Combine `-log:renderer -gfx_frame_profile:1` to record CPU-side timing for each presented frame. For a terrain-input comparison, use the same save, camera route, resolution and zoom sequence in both runs. On Windows, add `-gfx_terrain_cpu_rows:1` to compare CPU terrain rasterization with the default GPU path. Combine it with `-gfx_terrain_immutable_inputs:1` for the older baseline with per-pass buffers. Run pixel verification separately with `-log:renderer -gfx_renderer_verify:1`.
+On Windows, use `-gfx_render_info:1` to show render statistics in the upper-right corner. The panel updates four times per second and shows FPS, the latest frame time and the average and peak frame times for the sample. It also shows the actual world and HUD rendering paths, render and output dimensions, VSync and verification status. It works independently of `-log:renderer`.
+
+Use `-log:renderer -gfx_frame_profile:1` to record CPU-side timings between presented frames. Check for `enabled=1` in `frame_profile_status` and `frame_profile` entries in the renderer log. The on-screen panel alone does not enable profiling.
+
+For a terrain-input comparison, use the same save, camera route, resolution and zoom sequence in both runs. On Windows, add `-gfx_terrain_cpu_rows:1` to compare CPU terrain rasterization with the default GPU path. Combine it with `-gfx_terrain_immutable_inputs:1` for the older baseline with per-pass buffers. Run pixel verification separately with `-log:renderer -gfx_renderer_verify:1`.
 
 For a chest that still looks closed after giving its reward, start with `-log:renderer` before opening it. The log adds `chest_open_actor`, `chest_open_begin`, `chest_open_end` and `chest_draw` events with map coordinates, logical state, expected/actual graphics, configured frames and static-cache state. Draw observations follow the most recently opened chest and record changes per display and render pass. Reproduce the appearance, leave the chest visible briefly, then exit normally and include that run's file from `logs/Renderer/` with the report. A submitted draw call does not by itself confirm visible pixels.
 

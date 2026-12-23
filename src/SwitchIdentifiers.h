@@ -1612,6 +1612,8 @@ namespace SwitchIds
 		inline constexpr auto HardwareMouse = 0x277F;
 		inline constexpr auto HardwareRenderer = 0x2780;
 		inline constexpr auto SoftwareRenderer = 0x2781;
+		inline constexpr auto VSyncOn = 0x2782;
+		inline constexpr auto VSyncOff = 0x2783;
 		inline constexpr auto ScrollSlow = 0x27D8;
 		inline constexpr auto ScrollNormal = 0x27D9;
 		inline constexpr auto ScrollFast = 0x27DA;

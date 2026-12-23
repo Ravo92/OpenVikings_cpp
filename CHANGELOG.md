@@ -1,5 +1,12 @@
 # OpenVikings Remaster Changelog
 
+## 2026-12-23 · 13:36 CET
+
+You can now switch VSync on or off under **Options > Graphics** while playing.
+
+- VSync is on by default. Turning it off can increase the frame rate but may cause screen tearing.
+- Changes take effect immediately and are saved for the next launch.
+
 ## 2026-12-23 · 13:21 CET
 
 You can now check your OpenVikings version from the main menu.

@@ -38,6 +38,7 @@ namespace NXSys2DApp
 		void ShutDown();
 		bool SetDisplayMode(std::int32_t width, std::int32_t height, std::int32_t depth);
 		bool ToggleFullscreen();
+		bool SetVSync(bool enabled);
 		void Update();
 #ifdef _WIN32
 		NRemaster::Rendering::CTerrainRenderer* GetTerrainRenderer();

@@ -42,5 +42,5 @@ namespace NRemaster::Rendering
 
 	void EnableFrameProfile(bool enabled) noexcept;
 	void ResetFrameProfile() noexcept;
-	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, std::uint32_t presentStatus) noexcept;
+	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, bool vsync, std::uint32_t presentStatus) noexcept;
 }
