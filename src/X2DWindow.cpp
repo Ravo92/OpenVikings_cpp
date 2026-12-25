@@ -1,11 +1,13 @@
 #include "X2DWindow.h"
 #include "X2DApplication.h"
 #include "X2DDisplay.h"
+#include "RendererFrameProfile.h"
 #include "XCrtFileAccess.h"
 #include "XMMouseManager.h"
 #include "XSystemMouseCursor.h"
 
 #include <new>
+#include <optional>
 
 namespace NXSys2DApp
 {
@@ -64,6 +66,11 @@ namespace NXSys2DApp
 
 	LRESULT CALLBACK CWindow::WindowProcedure(HWND windowHandle, UINT message, WPARAM wParam, LPARAM lParam)
 	{
+		std::optional<NRemaster::Rendering::CFramePhaseScope> focusProfile;
+
+		if (message == WM_ACTIVATEAPP || message == WM_ACTIVATE || message == WM_SETFOCUS || message == WM_KILLFOCUS)
+			focusProfile.emplace(NRemaster::Rendering::EFramePhase::Focus);
+
 		auto* window = reinterpret_cast<CWindow*>(GetWindowLongPtrW(windowHandle, GWLP_USERDATA));
 
 		if (message == WM_NCCREATE)

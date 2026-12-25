@@ -23,6 +23,10 @@ namespace NRemaster::Rendering
 		Readback,
 		ReadbackQueue,
 		Present,
+		Messages,
+		Focus,
+		InactiveWait,
+		Audio,
 		Count
 	};
 

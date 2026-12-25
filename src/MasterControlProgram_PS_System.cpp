@@ -1,6 +1,7 @@
 #include "GameMusic.h"
 #include "DSManager.h"
 #include "MasterControlProgram.h"
+#include "RendererFrameProfile.h"
 #include "X2DApplication.h"
 
 #include <thread>
@@ -124,10 +125,14 @@ namespace NMasterControlProgram
 				break;
 		}
 
+		NRemaster::Rendering::CFramePhaseScope audioProfile(NRemaster::Rendering::EFramePhase::Audio);
+
 		if (auto* sound = NDSManager::CManager::sTheObjectPtr)
 			sound->System_Update();
 
 		NGameMusic::Update();
+		audioProfile.End();
+
 		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
 		app->UpdateDisplay();
 
@@ -136,6 +141,7 @@ namespace NMasterControlProgram
 
 		if (!app->IsWindowActive() && !app->IsApplicationActive())
 		{
+			NRemaster::Rendering::CFramePhaseScope inactiveWaitProfile(NRemaster::Rendering::EFramePhase::InactiveWait);
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
 

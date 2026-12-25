@@ -179,6 +179,8 @@ On Windows, use `-gfx_render_info:1` to show render statistics in the upper-righ
 
 Use `-log:renderer -gfx_frame_profile:1` to record CPU-side timings between presented frames. Check for `enabled=1` in `frame_profile_status` and `frame_profile` entries in the renderer log. The on-screen panel alone does not enable profiling.
 
+For foreground benchmarks, keep frames with `window_active=1 app_active=1 focus_event=0` and zero `inactive_wait_ms`. A frame can include a background wait before the window regains focus. On Windows, `focus_ms` measures focus and activation callbacks separately from the remaining message and input processing in `messages_ms`.
+
 For a terrain-input comparison, use the same save, camera route, resolution and zoom sequence in both runs. On Windows, add `-gfx_terrain_cpu_rows:1` to compare CPU terrain rasterization with the default GPU path. Combine it with `-gfx_terrain_immutable_inputs:1` for the older baseline with per-pass buffers. Run pixel verification separately with `-log:renderer -gfx_renderer_verify:1`.
 
 For a chest that still looks closed after giving its reward, start with `-log:renderer` before opening it. The log adds `chest_open_actor`, `chest_open_begin`, `chest_open_end` and `chest_draw` events with map coordinates, logical state, expected/actual graphics, configured frames and static-cache state. Draw observations follow the most recently opened chest and record changes per display and render pass. Reproduce the appearance, leave the chest visible briefly, then exit normally and include that run's file from `logs/Renderer/` with the report. A submitted draw call does not by itself confirm visible pixels.
