@@ -4,6 +4,7 @@
 #include "XMKeyManager.h"
 #include "XMMouseManager.h"
 #include "XSystemManager.h"
+#include "XUnicodeFont.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -310,6 +311,7 @@ namespace NXSys2DApp
 		if (mWindow != nullptr)
 		{
 			mWindow->Update();
+			NXBasics::UnicodeFont_FinishFrame();
 		}
 	}
 }

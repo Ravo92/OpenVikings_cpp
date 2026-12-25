@@ -45,6 +45,7 @@ namespace NRemaster::Rendering
 		bool gPendingSprites = false;
 
 		constexpr std::size_t SnapshotWorkingSet = 32u * 1024u * 1024u;
+
 		bool RepresentableRectangle(const SRectangle& rectangle)
 		{
 			const auto axis = [](int start, int extent)
@@ -351,7 +352,8 @@ namespace NRemaster::Rendering
 		std::array<SCpuProfile, 4> cpuProfiles;
 		static constexpr std::array<const char*, 2> GpuKernels{ "pixels", "matrix" };
 		std::array<SGpuProfile, 2 * GpuKernels.size()> gpuProfiles;
-		std::array<SGpuSample, 8> gpuSamples;
+		std::vector<SGpuSample> gpuSamples;
+		std::size_t nextGpuSample = 0;
 		std::array<std::uint64_t, 2 * GpuKernels.size()> gpuCandidates{ };
 		std::uint64_t profileFrequency = 0, cpuClockFailures = 0;
 		std::uint64_t gpuRequests = 0, gpuQueued = 0, gpuSkipped = 0, gpuDropped = 0, gpuFailures = 0;
@@ -471,6 +473,8 @@ namespace NRemaster::Rendering
 			if (!Logging::Enabled(Logging::ECategory::Renderer) || !gpuProfileAvailable)
 				return;
 
+			nextGpuSample = 0;
+
 			for (auto& sample : gpuSamples)
 			{
 				if (!sample.pending)
@@ -550,48 +554,62 @@ namespace NRemaster::Rendering
 
 			++gpuRequests;
 
-			for (auto& sample : gpuSamples)
+			// A batch can issue many timestamp pairs before the next nonblocking
+			// poll. Reuse completed queries and grow only when all slots are busy.
+
+			while (nextGpuSample < gpuSamples.size() && gpuSamples[nextGpuSample].pending)
 			{
-				if (sample.pending)
-					continue;
-
-				if (sample.disjoint == nullptr)
-				{
-					ComPtr<ID3D11Query> disjoint, start, finish;
-					D3D11_QUERY_DESC description{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
-					auto result = device->CreateQuery(&description, &disjoint);
-					description.Query = D3D11_QUERY_TIMESTAMP;
-
-					if (SUCCEEDED(result))
-						result = device->CreateQuery(&description, &start);
-
-					if (SUCCEEDED(result))
-						result = device->CreateQuery(&description, &finish);
-
-					if (FAILED(result))
-					{
-						StopGpuProfiling(result, "create_queries");
-						return nullptr;
-					}
-
-					sample.disjoint = std::move(disjoint);
-					sample.start = std::move(start);
-					sample.finish = std::move(finish);
-				}
-
-				sample.group = group;
-				sample.commands = span.end - span.first;
-				sample.pixels = span.activeTileCount ? span.activeTileCount * 1024u : static_cast<std::uint64_t>(span.dirty.width) * span.dirty.height;
-				context->Begin(sample.disjoint.Get());
-				context->End(sample.start.Get());
-				++gpuQueued;
-
-				return &sample;
+				++nextGpuSample;
 			}
 
-			++gpuSkipped;
+			if (nextGpuSample == gpuSamples.size())
+			{
+				try
+				{
+					gpuSamples.emplace_back();
+				}
+				catch (const std::bad_alloc&)
+				{
+					++gpuSkipped;
 
-			return nullptr;
+					return nullptr;
+				}
+			}
+
+			auto& sample = gpuSamples[nextGpuSample++];
+
+			if (sample.disjoint == nullptr)
+			{
+				ComPtr<ID3D11Query> disjoint, start, finish;
+				D3D11_QUERY_DESC description{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+				auto result = device->CreateQuery(&description, &disjoint);
+				description.Query = D3D11_QUERY_TIMESTAMP;
+
+				if (SUCCEEDED(result))
+					result = device->CreateQuery(&description, &start);
+
+				if (SUCCEEDED(result))
+					result = device->CreateQuery(&description, &finish);
+
+				if (FAILED(result))
+				{
+					StopGpuProfiling(result, "create_queries");
+					return nullptr;
+				}
+
+				sample.disjoint = std::move(disjoint);
+				sample.start = std::move(start);
+				sample.finish = std::move(finish);
+			}
+
+			sample.group = group;
+			sample.commands = span.end - span.first;
+			sample.pixels = span.activeTileCount ? span.activeTileCount * 1024u : static_cast<std::uint64_t>(span.dirty.width) * span.dirty.height;
+			context->Begin(sample.disjoint.Get());
+			context->End(sample.start.Get());
+			++gpuQueued;
+
+			return &sample;
 		}
 
 		void EndGpuSample(SGpuSample* sample)
@@ -650,7 +668,7 @@ namespace NRemaster::Rendering
 
 				                                   return sample.pending;
 			                                   });
-			Logging::Event(Logging::ECategory::Renderer, "sprite_profile_status", "revision=38 cpu_available=%u gpu_available=%u qpc_frequency=%llu gpu_interval_per_class=16 gpu_slots=8 requested=%llu queued=%llu skipped=%llu dropped=%llu query_errors=%llu pending=%llu cpu_clock_errors=%llu", static_cast<unsigned>(cpuProfileAvailable), static_cast<unsigned>(gpuProfileAvailable), static_cast<unsigned long long>(profileFrequency), static_cast<unsigned long long>(gpuRequests), static_cast<unsigned long long>(gpuQueued), static_cast<unsigned long long>(gpuSkipped), static_cast<unsigned long long>(gpuDropped), static_cast<unsigned long long>(gpuFailures), static_cast<unsigned long long>(pending), static_cast<unsigned long long>(cpuClockFailures));
+			Logging::Event(Logging::ECategory::Renderer, "sprite_profile_status", "revision=38 cpu_available=%u gpu_available=%u qpc_frequency=%llu gpu_interval_per_class=16 gpu_slots=%zu requested=%llu queued=%llu skipped=%llu dropped=%llu query_errors=%llu pending=%llu cpu_clock_errors=%llu", static_cast<unsigned>(cpuProfileAvailable), static_cast<unsigned>(gpuProfileAvailable), static_cast<unsigned long long>(profileFrequency), gpuSamples.size(), static_cast<unsigned long long>(gpuRequests), static_cast<unsigned long long>(gpuQueued), static_cast<unsigned long long>(gpuSkipped), static_cast<unsigned long long>(gpuDropped), static_cast<unsigned long long>(gpuFailures), static_cast<unsigned long long>(pending), static_cast<unsigned long long>(cpuClockFailures));
 			gpuRequests = gpuQueued = gpuSkipped = gpuDropped = gpuFailures = cpuClockFailures = 0;
 		}
 

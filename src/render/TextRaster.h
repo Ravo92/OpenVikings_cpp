@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -21,8 +22,14 @@ namespace NRemaster::Rendering
 		bool ValidDimensions() const
 		{
 
-			return width > 0 && width <= 8192 && height > 0 && height <= 4096 &&
-			       static_cast<std::uint64_t>(width) * height <= 4u * 1024u * 1024u;
+			// Cairo takes a signed byte stride and Windows bitmaps use a DWORD size.
+
+			if (width <= 0 || height <= 0 || width > (std::numeric_limits<int>::max)() / 4)
+				return false;
+
+			const auto count = static_cast<std::uint64_t>(width) * height;
+
+			return count <= pixels.max_size() && count <= (std::numeric_limits<std::uint32_t>::max)() / sizeof(std::uint32_t);
 		}
 	};
 

@@ -30,13 +30,6 @@ namespace NRemaster::Rendering
 		using namespace NXBasics;
 		constexpr ULONGLONG VideoMemorySampleMilliseconds = 1000;
 		constexpr ULONGLONG SlowCheckpointMilliseconds = 50;
-		constexpr std::size_t JournalLimit = 8192;
-		constexpr std::size_t JournalBackpressure = 4 * JournalLimit;
-		constexpr std::size_t PresentationCommandLimit = 2 * JournalBackpressure;
-		constexpr std::size_t JournalByteLimit = 8u * 1024u * 1024u;
-		constexpr std::size_t JournalByteBackpressure = 4 * JournalByteLimit;
-		constexpr std::size_t CoalescedJournalLimit = 2 * JournalLimit;
-		constexpr std::size_t CoalescedJournalByteLimit = 2 * JournalByteLimit;
 
 		// The Windows half-size loops sample even source coordinates.
 		struct SHalfSizeRegion
@@ -169,7 +162,7 @@ namespace NRemaster::Rendering
 				SRectangle area{ 0, 0, 0, 0 };
 			};
 
-			std::array<SRegion, 64> regions;
+			std::vector<SRegion> regions;
 			std::size_t count = 0;
 			bool coalesced = false;
 
@@ -185,7 +178,16 @@ namespace NRemaster::Rendering
 					return true;
 
 				if (count == regions.size())
-					return false;
+				{
+					try
+					{
+						regions.emplace_back();
+					}
+					catch (const std::bad_alloc&)
+					{
+						return false;
+					}
+				}
 
 				regions[count++].area = area;
 
@@ -217,8 +219,12 @@ namespace NRemaster::Rendering
 
 			bool Add(const SRectangle& area)
 			{
-				SDirtyRegions fragments, remaining;
-				fragments.Push(area);
+				// Reuse subtraction scratch across updates. No callbacks run during Add.
+				static thread_local SDirtyRegions fragments, remaining;
+				fragments.Clear();
+
+				if (!fragments.Push(area))
+					return false;
 
 				// Subtract existing coverage before inserting, so each staged pixel has one owner.
 
@@ -245,7 +251,7 @@ namespace NRemaster::Rendering
 						}
 					}
 
-					std::copy_n(remaining.regions.begin(), remaining.count, fragments.regions.begin());
+					fragments.regions.swap(remaining.regions);
 					fragments.count = remaining.count;
 				}
 
@@ -256,53 +262,6 @@ namespace NRemaster::Rendering
 				}
 
 				return true;
-			}
-
-			// Keep disjoint rectangles even when exact subtraction exhausts the table.
-			// Expand the cheapest existing region and absorb every overlap it creates.
-			void MergeCoverage(SRectangle area)
-			{
-				const auto pixels = [](const SRectangle& rect)
-				{
-
-					return static_cast<std::uint64_t>(rect.width) * rect.height;
-				};
-				std::size_t best = 0;
-				auto cost = pixels(Combine(area, regions[0].area)) - pixels(regions[0].area);
-
-				for (std::size_t i = 1; i < count; ++i)
-				{
-					const auto& other = regions[i].area;
-					const auto added = pixels(Combine(area, other)) - pixels(other);
-
-					if (added < cost)
-					{
-						best = i;
-						cost = added;
-					}
-				}
-
-				area = Combine(area, regions[best].area);
-				regions[best] = regions[--count];
-
-				for (std::size_t i = 0; i < count;)
-				{
-					const auto& other = regions[i].area;
-
-					if (area.x < other.x + other.width && other.x < area.x + area.width && area.y < other.y + other.height && other.y < area.y + area.height)
-					{
-						area = Combine(area, other);
-						regions[i] = regions[--count];
-						i = 0;
-					}
-					else
-					{
-						++i;
-					}
-				}
-
-				Push(area);
-				coalesced = true;
 			}
 
 			template <class Visit>
@@ -469,11 +428,13 @@ namespace NRemaster::Rendering
 
 				// Earlier damage may have arrived before the terrain role was identified.
 
-				if (dirtyRegions.count == 0)
-					dirtyRegions.Push(previous);
-
-				if (!dirtyRegions.Add(area))
-					dirtyRegions.MergeCoverage(area);
+				if ((dirtyRegions.count == 0 && !dirtyRegions.Push(previous)) || !dirtyRegions.Add(area))
+				{
+					// Commit already owns the replay operation. Preserve all damage
+					// using its bounding rectangle if sparse storage cannot grow.
+					dirtyRegions.Clear();
+					dirtyRegions.coalesced = true;
+				}
 			}
 		};
 
@@ -640,8 +601,8 @@ namespace NRemaster::Rendering
 		struct SJournalPressureProfile
 		{
 			std::size_t peakCommands = 0, peakBytes = 0;
-			std::uint64_t extendedGroups = 0, lateCopies = 0, latePixels = 0;
-			std::uint64_t commandTrips = 0, byteTrips = 0, presentationQueues = 0, midFrameQueues = 0;
+			std::uint64_t lateCopies = 0, latePixels = 0;
+			std::uint64_t byteTrips = 0, presentationQueues = 0, midFrameQueues = 0;
 			std::uint64_t drains = 0, completedDrains = 0, blockingMaps = 0, syncFallbacks = 0, drainTicks = 0;
 		};
 
@@ -670,6 +631,7 @@ namespace NRemaster::Rendering
 		std::size_t surfaceBytes = 0, surfaceLimit = 0, peakSurfaceBytes = 0;
 		DXGI_QUERY_VIDEO_MEMORY_INFO videoMemory{ };
 		std::size_t adaptiveSurfaceLimit = 0;
+		std::size_t availableHostBytes = (std::numeric_limits<std::size_t>::max)();
 		std::size_t availableCacheBytes = (std::numeric_limits<std::size_t>::max)();
 		UINT bufferBytes = D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_A_TERM * 1024u * 1024u;
 		ULONGLONG nextVideoMemorySample = 0;
@@ -1048,10 +1010,10 @@ namespace NRemaster::Rendering
 
 							if (coverage < pixels)
 							{
-								surface.pendingRegions = dirty;
+								std::swap(surface.pendingRegions, surface.dirtyRegions);
 								surface.pendingPixels = coverage;
 								++sparseProfile.snapshots;
-								sparseProfile.regions += dirty.count;
+								sparseProfile.regions += surface.pendingRegions.count;
 								sparseProfile.boundsPixels += pixels;
 								sparseProfile.stagedPixels += coverage;
 							}
@@ -1135,7 +1097,7 @@ namespace NRemaster::Rendering
 			asyncProfile = { };
 
 			const auto& pressure = journalPressure;
-			Logging::Event(Logging::ECategory::Renderer, "bitmap_journal_pressure_summary", "revision=38 peak_commands=%zu peak_bytes=%zu command_trips=%llu byte_trips=%llu presentation_queues=%llu mid_frame_queues=%llu drains=%llu completed_drains=%llu blocking_maps=%llu sync_fallbacks=%llu extended_groups=%llu late_copies=%llu late_pixels=%llu drain_ms=%.3f", pressure.peakCommands, pressure.peakBytes, static_cast<unsigned long long>(pressure.commandTrips), static_cast<unsigned long long>(pressure.byteTrips), static_cast<unsigned long long>(pressure.presentationQueues), static_cast<unsigned long long>(pressure.midFrameQueues), static_cast<unsigned long long>(pressure.drains), static_cast<unsigned long long>(pressure.completedDrains), static_cast<unsigned long long>(pressure.blockingMaps), static_cast<unsigned long long>(pressure.syncFallbacks), static_cast<unsigned long long>(pressure.extendedGroups), static_cast<unsigned long long>(pressure.lateCopies), static_cast<unsigned long long>(pressure.latePixels), static_cast<double>(pressure.drainTicks) * milliseconds);
+			Logging::Event(Logging::ECategory::Renderer, "bitmap_journal_pressure_summary", "revision=38 peak_commands=%zu peak_bytes=%zu target_bytes=%zu budget_bytes=%zu byte_trips=%llu presentation_queues=%llu mid_frame_queues=%llu drains=%llu completed_drains=%llu blocking_maps=%llu sync_fallbacks=%llu late_copies=%llu late_pixels=%llu drain_ms=%.3f", pressure.peakCommands, pressure.peakBytes, ReplayTarget(), ReplayBudget(), static_cast<unsigned long long>(pressure.byteTrips), static_cast<unsigned long long>(pressure.presentationQueues), static_cast<unsigned long long>(pressure.midFrameQueues), static_cast<unsigned long long>(pressure.drains), static_cast<unsigned long long>(pressure.completedDrains), static_cast<unsigned long long>(pressure.blockingMaps), static_cast<unsigned long long>(pressure.syncFallbacks), static_cast<unsigned long long>(pressure.lateCopies), static_cast<unsigned long long>(pressure.latePixels), static_cast<double>(pressure.drainTicks) * milliseconds);
 			journalPressure = { };
 
 			static constexpr const char* roles[] = { "other", "main_world", "world_composition", "hud", "hud_scratch", "frame_capture", "static_terrain", "zoom_drawing" };
@@ -1175,6 +1137,27 @@ namespace NRemaster::Rendering
 			uploads = copies = halfSizeCopies = tileFills = hudSprites = textCommands = hudShadedAlpha = minimapCopies = minimapFrameBlends = colourKeyedCopies = hudClears = timeMasks = batchedTileFills = doubleByteNormal = batchedBitmapImages = asyncQueued = asyncPublished = asyncMerged = commits = checkpoints = readbacks = uploadPixels = readbackPixels = recoveries = 0;
 		}
 
+		// Replay owns CPU data until a checkpoint completes. Queue at a frame's
+		// worth of bytes and bound the backlog by the surfaces it can recover.
+		std::size_t ReplayBudget() const
+		{
+
+			return (std::min)(surfaceBytes, availableHostBytes);
+		}
+
+		std::size_t ReplayTarget() const
+		{
+			const auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
+			const auto* display = app != nullptr ? app->GetDisplay() : nullptr;
+
+			if (display == nullptr || display->GetWidth() <= 0 || display->GetHeight() <= 0)
+				return ReplayBudget();
+
+			const auto bytes = static_cast<std::size_t>(display->GetWidth()) * display->GetHeight() * sizeof(UINT);
+
+			return (std::min)(bytes, ReplayBudget());
+		}
+
 		void SampleVideoMemoryBudget()
 		{
 			const auto now = GetTickCount64();
@@ -1196,6 +1179,8 @@ namespace NRemaster::Rendering
 
 			if (GlobalMemoryStatusEx(&memory))
 				freeBytes = (std::min<std::uint64_t>)({ freeBytes, memory.ullAvailVirtual, memory.ullAvailPageFile, memory.ullAvailPhys });
+
+			availableHostBytes = static_cast<std::size_t>(freeBytes);
 
 			if (videoMemoryAdapter == nullptr || FAILED(videoMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &videoMemory)))
 				videoMemory = { };
@@ -1262,6 +1247,7 @@ namespace NRemaster::Rendering
 			const auto secondBytes = second != nullptr && second->root != first.root ? bytes(second->root) : 0;
 			// Never evict an operand of the current draw. The driver validates
 			// individual texture allocations even when DXGI exposes no budget.
+
 			if (secondBytes > (std::numeric_limits<std::size_t>::max)() - firstBytes)
 			{
 				++oversizedRequests;
@@ -1756,6 +1742,7 @@ namespace NRemaster::Rendering
 			return true;
 
 		// Skip fully clipped repetitions without overflowing the signed placement.
+
 		if (x < 0)
 			x %= from.view.width;
 
@@ -2014,7 +2001,7 @@ namespace NRemaster::Rendering
 	bool CBitmapRenderer::CheckpointIfFull()
 	{
 
-		return (mState->journal.commands <= JournalLimit && mState->journal.bytes <= JournalByteLimit) || MaintainJournal(0, 0);
+		return mState->journal.bytes <= mState->ReplayBudget() || MaintainJournal(0, 0);
 	}
 
 	bool CBitmapRenderer::MaintainJournal(std::size_t commands, std::size_t bytes, const std::vector<SReplayAsset>* assets, bool atPresentation)
@@ -2032,39 +2019,20 @@ namespace NRemaster::Rendering
 
 		const auto totalCommands = journal.commands + commands;
 		const auto totalBytes = journal.bytes + bytes;
+		const bool overHardLimit = totalBytes > mState->ReplayBudget();
 
-		if (journal.operations.empty() || (!atPresentation && totalCommands <= JournalLimit && totalBytes <= JournalByteLimit))
+		if (journal.operations.empty() || (!atPresentation && !overHardLimit))
 			return true;
 
-		const bool verify = Verify();
-		const bool asyncNormal = mState->asyncAvailable && !verify;
-		const bool commandPressure = totalCommands > JournalBackpressure;
-		const bool bytePressure = totalBytes > JournalByteBackpressure;
-		// In normal rendering leave room to finish the current frame. The byte
-		// ceiling stays in force even for a single unusually expensive submission.
-		const bool overHardLimit = bytePressure || (asyncNormal ? totalCommands > PresentationCommandLimit : commandPressure);
+		const bool asyncNormal = mState->asyncAvailable && !Verify();
 
-		if (asyncNormal && !overHardLimit)
-		{
-			// Use the completed frame so the next frame can overwrite transient surfaces before publication.
-
-			if (!atPresentation)
-				return true;
-
-			if (totalCommands <= CoalescedJournalLimit && totalBytes <= CoalescedJournalByteLimit)
-				return FinishPendingCheckpoint(false, true);
-		}
-		else if (totalCommands <= JournalLimit && totalBytes <= JournalByteLimit)
-		{
-			return true;
-		}
+		if (!overHardLimit && totalBytes <= mState->ReplayTarget())
+			return !asyncNormal || FinishPendingCheckpoint(false, true);
 
 		auto& pressure = mState->journalPressure;
 		pressure.peakCommands = (std::max)(pressure.peakCommands, totalCommands);
 		pressure.peakBytes = (std::max)(pressure.peakBytes, totalBytes);
-		pressure.commandTrips += commandPressure;
-		pressure.extendedGroups += commandPressure && !overHardLimit;
-		pressure.byteTrips += bytePressure;
+		pressure.byteTrips += overHardLimit;
 		// Under hard pressure, collect the copies already in flight before queuing the newer group.
 		const bool drain = asyncNormal && overHardLimit && mState->pendingReady != nullptr;
 		auto started = drain ? SState::SAsyncProfile::Start() : 0;
@@ -2145,7 +2113,7 @@ namespace NRemaster::Rendering
 		// An untouched texture still contains the exact pending version. Stage it
 		// after the old event completes, before any map or CPU publication.
 
-		if (atPresentation && !waitForStaging && !verify && ready == S_OK && mState->journal.commands >= JournalLimit)
+		if (atPresentation && !waitForStaging && !verify && ready == S_OK && mState->journal.bytes >= mState->ReplayTarget())
 		{
 			bool submitted = false;
 

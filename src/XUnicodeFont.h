@@ -8,6 +8,7 @@ namespace NXBasics
 	class CBitmap;
 	struct SColorRGB;
 	// Remaster-only rendering; no members are added to serialized CFont/CBitmap.
+	void UnicodeFont_FinishFrame();
 	bool Font_TryLegacyText(const void* font, const char* text, std::string& legacy);
 	std::int32_t UnicodeFont_Measure(const void* font, const char* text, bool height, std::int32_t wrapWidth = 0);
 	std::int32_t UnicodeFont_CursorPosition(const void* font, const char* text, std::uint32_t bytePosition);
