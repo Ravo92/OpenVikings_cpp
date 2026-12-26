@@ -67,11 +67,45 @@ namespace NRemaster::Rendering
 		bool mActive = false;
 	};
 
+	enum class EHumanAiPhase : std::uint8_t
+	{
+		Conditions,
+		Movement,
+		Perform,
+		Machine,
+		Start,
+		Finish,
+		Failure,
+		Count
+	};
+
+	class CHumanAiScope
+	{
+	  public:
+		CHumanAiScope(EHumanAiPhase phase, const void* human) noexcept;
+		~CHumanAiScope();
+		CHumanAiScope(const CHumanAiScope&) = delete;
+		CHumanAiScope& operator=(const CHumanAiScope&) = delete;
+
+	  private:
+		CHumanAiScope* mParent = nullptr;
+		std::uint64_t mStart = 0, mChildren = 0;
+		std::uint32_t mHuman, mJob, mTask, mStep, mParameter, mAction;
+		EHumanAiPhase mPhase;
+	};
+
 	struct SPresentProfile
 	{
 		int spriteBins = -1;
+		int matrixFusion = -1;
+		std::uint32_t matrixDispatches = 0, fusedDispatches = 0, savedDispatches = 0;
 		int previousBefore = -1, previousAfter = -1;
 		int currentBefore = -1, currentAfter = -1;
+		std::uint64_t marker = 0;
+		int pendingBefore = -1, pendingAfter = -1;
+		double oldestBefore = -1, oldestAfter = -1;
+		std::int64_t presentId = -1, displayedBefore = -1, displayedAfter = -1;
+		std::uint32_t statisticsStatus = 0;
 	};
 
 	void RecordFieldReuse(std::uint32_t projections, std::uint32_t landscapes, std::uint32_t computed, std::uint32_t skipped) noexcept;

@@ -297,3 +297,69 @@ void CSMatrix(uint3 id : SV_DispatchThreadID) {
             displace(x, command.clipped.y, command.clipped.y + command.clipped.w, command);
     }
 }
+
+// Each group owns four complete columns. The CPU restricts the write
+// interval to 1024 rows, so the strip uses 16 KiB of group memory.
+// A displacement below the strip reads an unchanged texel in the same column.
+groupshared uint strip[4 * 1024];
+[numthreads(4, 64, 1)]
+void CSFused(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
+    int left = (dirty.x & ~3) + int(group.x) * 4;
+    int x = left + int(lane.x);
+    uint column = uint(left) / 32u - tiles.x;
+    uint2 list = ranges[(uint)origin.z + column];
+    if (!list.y) return;
+
+    bool valid = x >= dirty.x && x < dirty.x + dirty.z;
+    int bottom = dirty.y + dirty.w;
+    for (int row = int(lane.y); row < dirty.w; row += 64) {
+        if (valid) strip[row * 4 + lane.x] = target[int2(x, dirty.y + row) + origin.xy];
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // All lanes walk the same list and reach the same barriers. Only
+    // tests based on the group origin may skip an entire command.
+    for (uint i = 0; i < list.y; ++i) {
+        DrawCommand draw = commands[indices[list.x + i]];
+        int right = draw.clipped.x + draw.clipped.z;
+        if (left >= right || left + 4 <= draw.clipped.x) continue;
+        bool covered = x >= draw.clipped.x && x < right;
+        if (draw.options.x == 8u) {
+            // 0049827D reads forward in Y. Snapshot each stripe before
+            // writing it, then advance only toward as-yet untouched rows.
+            for (int start = 0; start < draw.clipped.w; start += 64) {
+                int row = start + int(lane.y);
+                int y = draw.clipped.y + row;
+                bool copy = false;
+                uint value = 0;
+                if (covered && row < draw.clipped.w) {
+                    uint offset = draw.offsets.x + (y - draw.placed.y) * draw.placed.z + x - draw.placed.x;
+                    uint pixel = image[offset].value;
+                    int source = y + int(pixel & 255u);
+                    copy = (pixel & 65536u) != 0 && source != y && source < int(tiles.w);
+                    [branch] if (copy) {
+                        [branch] if (source < bottom) value = strip[(source - dirty.y) * 4 + lane.x];
+                        else value = target[int2(x, source) + origin.xy];
+                    }
+                }
+                GroupMemoryBarrierWithGroupSync();
+                if (copy) strip[(y - dirty.y) * 4 + lane.x] = value;
+                GroupMemoryBarrierWithGroupSync();
+            }
+        } else {
+            if (covered) {
+                for (int row = int(lane.y); row < draw.clipped.w; row += 64) {
+                    int y = draw.clipped.y + row;
+                    uint pos = (y - dirty.y) * 4 + lane.x;
+                    strip[pos] = compose(strip[pos], int2(x, y), draw);
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+
+    if (valid) {
+        for (int row = int(lane.y); row < dirty.w; row += 64)
+            target[int2(x, dirty.y + row) + origin.xy] = strip[row * 4 + lane.x];
+    }
+}

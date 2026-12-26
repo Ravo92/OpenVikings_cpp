@@ -119,7 +119,11 @@ namespace NC2Logic
 		NRemaster::Rendering::CFramePhaseScope moveableProfile(NRemaster::Rendering::EFramePhase::TickHuman);
 		RemasterAILog::WorkerState(human, "tick");
 		NRemaster::Rendering::CFramePhaseScope conditionsProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
-		Human_AI_DoUpdateConditions(human);
+		{
+			NRemaster::Rendering::CHumanAiScope conditions(NRemaster::Rendering::EHumanAiPhase::Conditions, human);
+			Human_AI_DoUpdateConditions(human);
+		}
+
 		conditionsProfile.End();
 
 		if (Read<std::uint8_t>(moveable, NC2Layout::MapMoveableOffset::AttachedToMapFlag) != 0)
@@ -174,7 +178,12 @@ namespace NC2Logic
 				if (direction >= 0)
 				{
 					NRemaster::Rendering::CFramePhaseScope positionProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
-					const bool reached = Human_AI_DoNewMapPositionReached(human, false);
+					bool reached;
+
+					{
+						NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
+						reached = Human_AI_DoNewMapPositionReached(human, false);
+					}
 					positionProfile.End();
 
 					if (!reached)
@@ -207,16 +216,19 @@ namespace NC2Logic
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Arrived)
 				{
 					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+					NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
 					Human_AI_DoNewMapPositionReached(human, true);
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Failed)
 				{
 					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+					NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
 					Human_AI_DoPathfinderFailed(human);
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Stopped)
 				{
 					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+					NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
 					Human_AI_DoPathfinderStopped(human);
 				}
 			}
