@@ -14,6 +14,7 @@
 #include "C2UserNetworkCommandAccess.h"
 #include "NetworkGameplay.h"
 #include "NetworkSynchronization.h"
+#include "RendererFrameProfile.h"
 #include "SwitchIdentifiers.h"
 #include "XCrtFileAccess.h"
 
@@ -147,22 +148,38 @@ namespace NC2Logic
 		if (gGameTime.tick % 720u == 0)
 			PlayerStatisticManager_UpdateStatistics(gPlayerStatisticManager, nullptr, gGameTime.tick / 12u);
 
+		NRemaster::Rendering::CFramePhaseScope moveablesProfile(NRemaster::Rendering::EFramePhase::TickMoveables);
 		MapMoveableArray_DoOneGameTick(gMapMoveableArrayStorage.manager, nullptr);
+		moveablesProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope housesProfile(NRemaster::Rendering::EFramePhase::TickHouses);
 		HouseArray_DoOneGameTick(CHouseArray::sTheObjectPtr, nullptr);
+		housesProfile.End();
 
 		if (gGameTime.tick % 12u == 0)
 		{
+			NRemaster::Rendering::CFramePhaseScope constructionProfile(NRemaster::Rendering::EFramePhase::TickConstruction);
 			HouseArray_DoOneGameSecond(CHouseArray::sTheObjectPtr, nullptr);
 			RoadBuildManager_DoOneGameSecond(gRoadBuildManager, nullptr);
 			WallBuildManager_DoOneGameSecond(gWallBuildManager, nullptr);
 		}
 
+		NRemaster::Rendering::CFramePhaseScope bioProfile(NRemaster::Rendering::EFramePhase::TickBio);
 		Map_BioSystem_DoOneGameTick();
+		bioProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope landscapeProfile(NRemaster::Rendering::EFramePhase::TickLandscape);
 		static_cast<CMapLandscapeAutoTransitionManager*>(gMapLandscapeAutoTransitionManager)->System_DoOneGameTick();
 		static_cast<CMapBioRegrowManager*>(gMapBioRegrowManager)->System_DoOneGameTick();
+		landscapeProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope controlProfile(NRemaster::Rendering::EFramePhase::TickControl);
 		DelayedActionManager_System_DoOneGameTick(gDelayedActionManager, nullptr);
 		GameControl_System_DoOneGameTick(gGameControl, nullptr, gGameTime.tick);
 		Game_l_Autosave_Update();
+		controlProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickCallbacks);
 		CCallbackManager::sTheObjectPtr->ExecuteCallback(1, true, gGameTime.tick, 0, 0);
 	}
 

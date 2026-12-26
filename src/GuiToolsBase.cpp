@@ -986,6 +986,21 @@ namespace NC2GuiToolsBase
 		loadBitmap("data\\gui\\bitmaps\\bg_headline.pcx", dynamic.headlineBackground);
 
 		dynamic.loaded = 1;
+		++sBackgroundGeneration;
+	}
+
+	// These five private copies are read-only from publication until DynamicData_Free.
+	// Keep the generation outside the original resource and bitmap layouts.
+	std::uint64_t CGuiBaseDataManager::BackgroundGeneration(const NXBasics::CBitmap* bitmap) noexcept
+	{
+		const auto& tiles = mStaticVars.dynamic;
+
+		if (!tiles.loaded || bitmap == nullptr)
+			return 0;
+
+		const bool owned = bitmap == tiles.background || bitmap == tiles.buttonBackground || bitmap == tiles.selectedBackground || bitmap == tiles.highlightedButton || bitmap == tiles.headlineBackground;
+
+		return owned ? sBackgroundGeneration : 0;
 	}
 
 	// Original function: FUN_004e3195.

@@ -23,8 +23,23 @@ namespace NXBasics
 		if (font == nullptr || text == nullptr)
 			return true;
 
-		if (!Text_TryEncode1252(Text_ToWide(text), legacy))
+		// ASCII is identical in UTF-8 and Windows-1252. Keep the existing
+		// decoder for all other text, including BOMs and legacy code pages.
+		const char* end = text;
+
+		while (*end && static_cast<unsigned char>(*end) < 128)
+		{
+			++end;
+		}
+
+		if (!*end)
+		{
+			legacy.assign(text, end);
+		}
+		else if (!Text_TryEncode1252(Text_ToWide(text), legacy))
+		{
 			return false;
+		}
 
 		if (legacy.empty())
 			return true;

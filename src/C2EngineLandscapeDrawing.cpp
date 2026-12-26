@@ -55,6 +55,7 @@ namespace NC2E2
 			std::int32_t x, y;
 			std::uint16_t landscapeId;
 			bool dynamicForeground;
+			bool projected;
 		};
 
 		std::int32_t Bits(std::uint32_t value)
@@ -358,7 +359,7 @@ namespace NC2E2
 		using NC2Lifetime::Write;
 		std::memset(static_cast<std::byte*>(display) + NC2Layout::EngineDisplayOffset::DrawCounters, 0, NC2Layout::RecordSize::DisplayDrawCounters);
 		const bool foregroundPart = !staticPart && !backgroundPart;
-		const bool traceChest = NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer);
+		const bool traceChest = NRemaster::ChestDiagnostics::TrackingDraws();
 
 		if (foregroundPart && Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::ActiveDisplayFlag) != 0)
 		{
@@ -370,6 +371,7 @@ namespace NC2E2
 		const bool reuse = fields != nullptr && foregroundPart;
 		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
 		const bool verify = reuse && properties != nullptr && properties->Property_GetIntegerValue("gfx_renderer_verify") != 0;
+		std::uint32_t computedProjections = 0, reusedProjections = 0;
 		std::uint32_t reusedLandscapes = 0, projectionMismatches = 0, landscapeMismatches = 0;
 		bool drawVoid = Read<std::int32_t>(display, NC2Layout::EngineDisplayOffset::ZoomCounter) >= 0;
 
@@ -390,17 +392,53 @@ namespace NC2E2
 			for (std::int32_t column = 0; column < rectangle[2]; ++column, ++point[0], engine += 4, logic += 14)
 			{
 				Write(display, NC2Layout::EngineDisplayOffset::VisitedMapPoints, Read<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::VisitedMapPoints) + 1u);
-				const auto x = reuse && !verify ? fields->x : Add(RoundFixed(Mul(Read<std::int32_t>(display, NC2Layout::DisplayDescriptionOffset::MicroHorizontalFixed), column)), rowX);
-				const auto y = reuse && !verify ? fields->y : Sub(rowY, RoundFixed(Mul(NC2Logic::GameMap_GetHeightAtMapMigPoint(point), Read<std::int32_t>(display, NC2Layout::DisplayDescriptionOffset::MicroHeightFixed))));
+				auto* field = fields;
 
-				// Pixel replay starts after field selection. Verify the projection
-				// independently and use the fresh result for the reference draw.
+				if (fields != nullptr)
+					++fields;
 
-				if (verify && (fields->x != x || fields->y != y))
-					++projectionMismatches;
+				if (field != nullptr && backgroundPart)
+				{
+					field->landscapeId = NXBasics::IntegerRange::UInt16Maximum;
+					field->projected = false;
+				}
 
-				if (fields != nullptr && backgroundPart)
-					*fields = { x, y, NXBasics::IntegerRange::UInt16Maximum, false };
+				// Height interpolation can touch several map points. Only do it
+				// when a layer actually needs a position, once per visible field.
+				std::int32_t x = 0, y = 0;
+				bool projected = false;
+				const auto project = [&]()
+				{
+					if (reuse && !verify && field->projected)
+					{
+						x = field->x;
+						y = field->y;
+						++reusedProjections;
+					}
+					else
+					{
+						x = Add(RoundFixed(Mul(Read<std::int32_t>(display, NC2Layout::DisplayDescriptionOffset::MicroHorizontalFixed), column)), rowX);
+						y = Sub(rowY, RoundFixed(Mul(NC2Logic::GameMap_GetHeightAtMapMigPoint(point), Read<std::int32_t>(display, NC2Layout::DisplayDescriptionOffset::MicroHeightFixed))));
+						++computedProjections;
+
+						if (field != nullptr && backgroundPart)
+						{
+							field->x = x;
+							field->y = y;
+							field->projected = true;
+						}
+
+						if (verify && field->projected && (field->x != x || field->y != y))
+							++projectionMismatches;
+					}
+
+					projected = true;
+				};
+
+				// Keep the full reference traversal for software, static draws and Verify.
+
+				if (field == nullptr || verify)
+					project();
 
 				const auto flags = Read<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags);
 				bool landscapeSubmitted = false;
@@ -414,9 +452,9 @@ namespace NC2E2
 						const auto* graphic = Landscape(id);
 						bool draw;
 
-						if (reuse && !verify && fields->landscapeId == id)
+						if (reuse && !verify && field->landscapeId == id)
 						{
-							draw = fields->dynamicForeground;
+							draw = field->dynamicForeground;
 							++reusedLandscapes;
 						}
 						else
@@ -424,18 +462,21 @@ namespace NC2E2
 							const bool skipVoid = graphic->logicType == 1 && graphic->areas[0].count == 0 && !drawVoid && graphic->drawVoidEver == 0;
 							draw = !skipVoid && ((foregroundPart && graphic->dynamicForeground != 0) || (staticPart && graphic->isStatic != 0) || (backgroundPart && graphic->dynamicBackground != 0));
 
-							if (verify && fields->landscapeId == id && draw != fields->dynamicForeground)
+							if (verify && field->landscapeId == id && draw != field->dynamicForeground)
 								++landscapeMismatches;
 
-							if (fields != nullptr && backgroundPart)
+							if (field != nullptr && backgroundPart)
 							{
-								fields->landscapeId = id;
-								fields->dynamicForeground = !skipVoid && graphic->dynamicForeground != 0;
+								field->landscapeId = id;
+								field->dynamicForeground = !skipVoid && graphic->dynamicForeground != 0;
 							}
 						}
 
 						if (draw)
 						{
+							if (!projected)
+								project();
+
 							const bool landscape = Read<std::uint8_t>(logic, NC2Layout::MapMicroPointOffset::ObjectType) == 1;
 							const auto type = landscape ? Read<std::uint8_t>(logic, NC2Layout::MapMicroPointOffset::ObjectData) : 0;
 							std::uint32_t phase = static_cast<std::uint32_t>(static_cast<std::int32_t>(point[0]) + static_cast<std::int32_t>(point[1]) * 2);
@@ -461,9 +502,6 @@ namespace NC2E2
 					}
 				}
 
-				if (fields != nullptr)
-					++fields;
-
 				if (traceChest)
 					NRemaster::ChestDiagnostics::ObserveDraw(display, point, staticPart, backgroundPart, landscapeSubmitted);
 
@@ -473,6 +511,21 @@ namespace NC2E2
 
 					if ((flags & 4u) == 0 || controllingPlayer >= 16u || (Read<std::uint16_t>(logic, NC2Layout::MapMicroPointOffset::ExplorationMask) & (1u << controllingPlayer)) != 0)
 					{
+						if (reuse && !verify)
+						{
+							// The four remaining foreground branches start with these
+							// guards. Never skip counters, overlays or particle rows.
+							const auto kind = Read<std::uint8_t>(logic, NC2Layout::MapMicroPointOffset::ObjectType);
+							const auto terrain = Read<std::uint8_t>(logic, NC2Layout::MapMicroPointOffset::TerrainFlags);
+							constexpr auto markers = NC2Runtime::MapTerrainFlags::RoadBuildPendingUnsigned | NC2Runtime::MapTerrainFlags::WallBuildPendingUnsigned;
+
+							if (kind != 2 && kind != 3 && !(terrain & markers) && Read<std::uint16_t>(logic, NC2Layout::MapMicroPointOffset::FirstMapMoveableId) == NXBasics::IntegerRange::UInt16Maximum)
+								continue;
+
+							if (!projected)
+								project();
+						}
+
 						DrawConstructionMarker(display, logic, point, bitmap, x, y, false);
 						DrawConstructionMarker(display, logic, point, bitmap, x, y, true);
 						// Windows foreground house branch 0049180A..0049189E.
@@ -532,11 +585,12 @@ namespace NC2E2
 		if (verify)
 		{
 			if (projectionMismatches || landscapeMismatches)
-				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "landscape_cache_mismatch", "revision=39 projections=%u landscapes=%u", projectionMismatches, landscapeMismatches);
+				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "landscape_cache_mismatch", "revision=41 projections=%u landscapes=%u", projectionMismatches, landscapeMismatches);
 		}
-		else if (reuse)
+		else if (fields != nullptr)
 		{
-			NRemaster::Rendering::RecordFieldReuse(static_cast<std::uint32_t>(rectangle[2]) * rectangle[3], reusedLandscapes);
+			const auto visited = static_cast<std::uint32_t>(rectangle[2]) * rectangle[3];
+			NRemaster::Rendering::RecordFieldReuse(reusedProjections, reusedLandscapes, computedProjections, visited - computedProjections - reusedProjections);
 		}
 
 		if (foregroundPart && Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::ActiveDisplayFlag) != 0 && NDSManager::CManager::sTheObjectPtr != nullptr)

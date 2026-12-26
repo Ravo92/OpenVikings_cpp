@@ -197,6 +197,69 @@ void CSBinned(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint lan
     target[position + origin.xy] = result;
 }
 
+// A 64x64 CPU cell supplies a conservative candidate list. Each 16x16
+// group filters that list in ordered pages, without a limit on span length.
+// Border threads participate in every barrier even outside the dirty area.
+groupshared uint pageMask[8];
+[numthreads(16, 16, 1)]
+void CSCoarse(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex) {
+    uint cell = (group.y / 4) * tiles.z + group.x / 4;
+    uint2 range = ranges[(uint)origin.z + cell];
+    int2 base = int2(tiles.xy * 64 + group.xy * 16);
+    [branch] if (origin.w != 0) {
+        uint2 cellOrigin = ranges[(uint)origin.w - 1 + cell];
+        base = int2(cellOrigin + (group.xy % 4) * 16);
+    }
+    int2 position = base + int2(local.xy);
+    bool inside = all(position >= dirty.xy) && all(position < dirty.xy + dirty.zw);
+    uint result = 0;
+    bool touched = false;
+    bool loaded = false;
+    // Tiny lists are cheaper to test directly. The choice is uniform across
+    // the group, including border lanes that cannot address the target.
+    bool direct = range.y <= 4u;
+
+    for (uint page = 0; page < range.y; page += 256) {
+        uint count = min(256u, range.y - page);
+        [branch] if (!direct) {
+            if (lane < 8) pageMask[lane] = 0;
+            GroupMemoryBarrierWithGroupSync();
+            if (lane < count) {
+                uint draw = indices[range.x + page + lane];
+                int4 rect = commands[draw].clipped;
+                if (all(rect.xy < base + 16) && all(rect.xy + rect.zw > base))
+                    InterlockedOr(pageMask[lane / 32], 1u << (lane % 32));
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+
+        if (inside) {
+            for (uint word = 0; word < (count + 31) / 32; ++word) {
+                uint mask;
+                [branch] if (direct) mask = (1u << count) - 1u;
+                else mask = pageMask[word];
+                [branch] if (mask != 0 && !loaded) {
+                    result = target[position + origin.xy];
+                    loaded = true;
+                }
+                while (mask != 0) {
+                    uint offset = page + word * 32 + firstbitlow(mask);
+                    DrawCommand command = commands[indices[range.x + offset]];
+                    int2 relative = position - command.clipped.xy;
+                    if (all(relative >= 0) && all(relative < command.clipped.zw)) {
+                        result = compose(result, position, command);
+                        touched = true;
+                    }
+                    mask &= mask - 1u;
+                }
+            }
+        }
+        if (range.y - page <= 256u) break;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (touched) target[position + origin.xy] = result;
+}
+
 // Windows 0049827D copies from the same column at a nonnegative byte offset.
 // A zero offset is an identity copy. Process rows in ascending order so each
 // read sees the value from before this command, even when the regions overlap.

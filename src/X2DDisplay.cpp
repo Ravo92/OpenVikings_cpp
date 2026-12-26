@@ -207,6 +207,53 @@ namespace NXSys2DApp
 		bool hardwareDevice = false;
 		ID3D11Device* device = nullptr;
 		ID3D11DeviceContext* context = nullptr;
+		ID3D11Query* previousEvent = nullptr;
+		ID3D11Query* currentEvent = nullptr;
+		bool previousSubmitted = false;
+
+		int EventReady(ID3D11Query* event) const noexcept
+		{
+			// A pending event can also mean that commands are still buffered by the driver.
+			const auto status = context->GetData(event, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+
+			return status == S_OK ? 1 : (status == S_FALSE ? 0 : -1);
+		}
+
+		void BeginProbe(NRemaster::Rendering::SPresentProfile& profile)
+		{
+			if (currentEvent == nullptr)
+			{
+
+				return;
+			}
+
+			NRemaster::Rendering::CFramePhaseScope probe(NRemaster::Rendering::EFramePhase::PresentProbe);
+
+			if (previousSubmitted)
+				profile.previousBefore = EventReady(previousEvent);
+
+			context->End(currentEvent);
+			profile.currentBefore = EventReady(currentEvent);
+		}
+
+		void EndProbe(NRemaster::Rendering::SPresentProfile& profile)
+		{
+			if (currentEvent == nullptr)
+			{
+
+				return;
+			}
+
+			NRemaster::Rendering::CFramePhaseScope probe(NRemaster::Rendering::EFramePhase::PresentProbe);
+			profile.currentAfter = EventReady(currentEvent);
+
+			if (previousSubmitted)
+				profile.previousAfter = EventReady(previousEvent);
+
+			std::swap(previousEvent, currentEvent);
+			previousSubmitted = true;
+		}
+
 		IDXGISwapChain1* swapChain = nullptr;
 		UINT swapChainFlags = 0;
 		bool vsync = true;
@@ -286,7 +333,7 @@ namespace NXSys2DApp
 
 		const bool profileFrames = properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0;
 		NRemaster::Rendering::EnableFrameProfile(profileFrames);
-		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=39 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=41 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
 
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);
@@ -305,6 +352,18 @@ namespace NXSys2DApp
 
 		if (NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
 			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "device_ready", "feature_level=0x%X", static_cast<unsigned>(graphics.device->GetFeatureLevel()));
+
+		if (profileFrames && NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
+		{
+			const D3D11_QUERY_DESC query{ D3D11_QUERY_EVENT, 0 };
+
+			if (FAILED(graphics.device->CreateQuery(&query, &graphics.currentEvent)) || FAILED(graphics.device->CreateQuery(&query, &graphics.previousEvent)))
+			{
+				Release(graphics.currentEvent);
+				Release(graphics.previousEvent);
+				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "present_probe_unavailable", "revision=41");
+			}
+		}
 
 		IDXGIDevice* dxgiDevice = nullptr;
 		IDXGIAdapter* adapter = nullptr;
@@ -420,6 +479,8 @@ namespace NXSys2DApp
 
 		graphics.packedWorld.Reset();
 		graphics.packedHud.Reset();
+		Release(graphics.previousEvent);
+		Release(graphics.currentEvent);
 		Release(graphics.packedShader);
 		Release(graphics.linearSampler);
 		Release(graphics.pointSampler);
@@ -795,13 +856,20 @@ namespace NXSys2DApp
 		if (graphics.showRenderInfo)
 			DrawRenderInfo(area, hardwareWorld, showHud, hudImage != nullptr);
 
+		const UINT presentFlags = !graphics.vsync && (graphics.swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
 		presentationSetupProfile.End();
 
+		NRemaster::Rendering::SPresentProfile present;
+		graphics.BeginProbe(present);
 		NRemaster::Rendering::CFramePhaseScope presentProfile(NRemaster::Rendering::EFramePhase::Present);
-		const UINT presentFlags = !graphics.vsync && (graphics.swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
 		const HRESULT result = graphics.swapChain->Present(graphics.vsync ? 1u : 0u, presentFlags);
 		presentProfile.End();
-		NRemaster::Rendering::LogFrameProfile(mWidth, mHeight, hardwareWorld, hudImage != nullptr, mVideoActive, graphics.verifyRenderInfo, graphics.vsync, static_cast<std::uint32_t>(result));
+		graphics.EndProbe(present);
+
+		if (graphics.sprites)
+			present.spriteBins = graphics.sprites->FinishPresentedFrame();
+
+		NRemaster::Rendering::LogFrameProfile(mWidth, mHeight, hardwareWorld, hudImage != nullptr, mVideoActive, graphics.verifyRenderInfo, graphics.vsync, static_cast<std::uint32_t>(result), present);
 
 		if (NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
 		{

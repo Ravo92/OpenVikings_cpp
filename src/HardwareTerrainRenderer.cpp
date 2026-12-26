@@ -149,7 +149,7 @@ namespace NRemaster::Rendering
 			if (!Check(device->CreateComputeShader(gTerrainShaderCS, sizeof(gTerrainShaderCS), nullptr, &shader), "shader"))
 				return false;
 
-			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "revision=39 feature_level=0x%X gpu_rows=%u reuse_inputs=%u", static_cast<unsigned>(device->GetFeatureLevel()), static_cast<unsigned>(gpuRows), static_cast<unsigned>(reuseInputs));
+			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "revision=41 feature_level=0x%X gpu_rows=%u reuse_inputs=%u", static_cast<unsigned>(device->GetFeatureLevel()), static_cast<unsigned>(gpuRows), static_cast<unsigned>(reuseInputs));
 
 			return true;
 		}
@@ -224,7 +224,7 @@ namespace NRemaster::Rendering
 					else
 					{
 						scanlineGrowthFailed = true;
-						Logging::Event(Logging::ECategory::Renderer, "terrain_scanline_reuse_unavailable", "revision=39 requested_bytes=%u; using immutable inputs for larger passes", capacity);
+						Logging::Event(Logging::ECategory::Renderer, "terrain_scanline_reuse_unavailable", "revision=41 requested_bytes=%u; using immutable inputs for larger passes", capacity);
 					}
 				}
 
@@ -548,7 +548,7 @@ namespace NRemaster::Rendering
 			if (FAILED(result))
 			{
 				mState->gpuRows = false;
-				Logging::Event(Logging::ECategory::Renderer, "terrain_gpu_rows_unavailable", "revision=39 HRESULT=0x%08X", static_cast<unsigned>(result));
+				Logging::Event(Logging::ECategory::Renderer, "terrain_gpu_rows_unavailable", "revision=41 HRESULT=0x%08X", static_cast<unsigned>(result));
 			}
 		}
 
@@ -697,7 +697,7 @@ namespace NRemaster::Rendering
 			if (finished - mState->summaryStart >= 5000)
 			{
 				Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_summary", "passes=%llu commands=%llu submit_ms=%llu elapsed_ms=%llu", static_cast<unsigned long long>(mState->completedPasses), static_cast<unsigned long long>(mState->completedCommands), static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(finished - mState->summaryStart));
-				Logging::Event(Logging::ECategory::Renderer, "terrain_input_summary", "revision=39 reuse_inputs=%u scanline_updates=%llu scanline_allocations=%llu immutable_scanlines=%llu scanline_bytes=%llu scanline_capacity_bytes=%u asset_hits=%llu asset_uploads=%llu asset_upload_bytes=%llu asset_evictions=%llu retained_inputs=%zu gpu_triangles=%llu gpu_rows=%llu", static_cast<unsigned>(mState->reuseInputs), static_cast<unsigned long long>(mState->scanlineUpdates), static_cast<unsigned long long>(mState->scanlineAllocations), static_cast<unsigned long long>(mState->immutableScanlines), static_cast<unsigned long long>(mState->scanlineBytes), mState->scanlineCapacity, static_cast<unsigned long long>(mState->assetHits), static_cast<unsigned long long>(mState->assetUploads), static_cast<unsigned long long>(mState->assetUploadBytes), static_cast<unsigned long long>(mState->assetEvictions), mState->cachedInputs.size(), static_cast<unsigned long long>(mState->triangles), static_cast<unsigned long long>(mState->rasterRows));
+				Logging::Event(Logging::ECategory::Renderer, "terrain_input_summary", "revision=41 reuse_inputs=%u scanline_updates=%llu scanline_allocations=%llu immutable_scanlines=%llu scanline_bytes=%llu scanline_capacity_bytes=%u asset_hits=%llu asset_uploads=%llu asset_upload_bytes=%llu asset_evictions=%llu retained_inputs=%zu gpu_triangles=%llu gpu_rows=%llu", static_cast<unsigned>(mState->reuseInputs), static_cast<unsigned long long>(mState->scanlineUpdates), static_cast<unsigned long long>(mState->scanlineAllocations), static_cast<unsigned long long>(mState->immutableScanlines), static_cast<unsigned long long>(mState->scanlineBytes), mState->scanlineCapacity, static_cast<unsigned long long>(mState->assetHits), static_cast<unsigned long long>(mState->assetUploads), static_cast<unsigned long long>(mState->assetUploadBytes), static_cast<unsigned long long>(mState->assetEvictions), mState->cachedInputs.size(), static_cast<unsigned long long>(mState->triangles), static_cast<unsigned long long>(mState->rasterRows));
 				mState->triangles = mState->rasterRows = 0;
 				mState->scanlineUpdates = mState->scanlineAllocations = mState->immutableScanlines = mState->scanlineBytes = 0;
 				mState->assetHits = mState->assetUploads = mState->assetUploadBytes = mState->assetEvictions = 0;

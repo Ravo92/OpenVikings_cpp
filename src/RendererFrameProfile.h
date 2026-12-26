@@ -8,6 +8,26 @@ namespace NRemaster::Rendering
 	{
 		GameLogic,
 		Gui,
+		TickMoveables,
+		TickHuman,
+		TickHumanPath,
+		TickHumanAi,
+		TickAnimal,
+		TickAnimalPath,
+		TickAnimalAi,
+		TickVehicle,
+		TickVehiclePath,
+		TickVehicleAi,
+		TickHouses,
+		TickConstruction,
+		TickBio,
+		TickLandscape,
+		TickControl,
+		TickCallbacks,
+		GuiInput,
+		GuiDesktop,
+		GuiSnapshot,
+		GuiLabels,
 		WorldSetup,
 		StaticUpdate,
 		WorldCopy,
@@ -25,6 +45,7 @@ namespace NRemaster::Rendering
 		Readback,
 		ReadbackQueue,
 		Present,
+		PresentProbe,
 		Messages,
 		Focus,
 		InactiveWait,
@@ -46,8 +67,15 @@ namespace NRemaster::Rendering
 		bool mActive = false;
 	};
 
-	void RecordFieldReuse(std::uint32_t projections, std::uint32_t landscapes) noexcept;
+	struct SPresentProfile
+	{
+		int spriteBins = -1;
+		int previousBefore = -1, previousAfter = -1;
+		int currentBefore = -1, currentAfter = -1;
+	};
+
+	void RecordFieldReuse(std::uint32_t projections, std::uint32_t landscapes, std::uint32_t computed, std::uint32_t skipped) noexcept;
 	void EnableFrameProfile(bool enabled) noexcept;
 	void ResetFrameProfile() noexcept;
-	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, bool vsync, std::uint32_t presentStatus) noexcept;
+	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, bool vsync, std::uint32_t presentStatus, const SPresentProfile& present) noexcept;
 }

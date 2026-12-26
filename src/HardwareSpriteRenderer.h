@@ -40,6 +40,7 @@ namespace NRemaster::Rendering
 		ID3D11ShaderResourceView* GetBitmapImage(NXBasics::CBitmap* bitmap, bool allowHud);
 		void Flush(const char* reason = "explicit");
 		void FinishPass();
+		int FinishPresentedFrame() noexcept;
 		bool DefersHudBatch() const;
 		void Invalidate(const void* manager);
 		void LogShadeFallback(const void* manager, std::uint32_t id, NXBasics::CBitmap* bitmap, std::int32_t x, std::int32_t y, NXBasics::CPalette* palette, std::uint32_t factor);

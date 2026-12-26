@@ -181,9 +181,21 @@ Use `-log:renderer -gfx_frame_profile:1` to record CPU-side timings between pres
 
 For foreground benchmarks, keep frames with `window_active=1 app_active=1 focus_event=0` and zero `inactive_wait_ms`. A frame can include a background wait before the window regains focus. On Windows, `focus_ms` measures focus and activation callbacks separately from the remaining message and input processing in `messages_ms`.
 
-In renderer revision 39, add `foreground_ms`, `landscape_background_ms` and `landscape_foreground_ms` to compare foreground time with earlier logs. The landscape passes reuse projected positions and landscape visibility decisions within one frame. A separate `-log:renderer -gfx_renderer_verify:1` run recomputes these decisions and reports any `landscape_cache_mismatch` alongside the existing pixel verification.
+From renderer revision 39 onward, add `foreground_ms`, `landscape_background_ms` and `landscape_foreground_ms` to compare foreground time with earlier logs. The landscape passes reuse projected positions and landscape visibility decisions within one frame. A separate `-log:renderer -gfx_renderer_verify:1` run recomputes these decisions and reports any `landscape_cache_mismatch` alongside the existing pixel verification.
 
 The `sprite_optimization_summary` entries break down input uploads, palette reuse, matrix trimming and replay storage savings. Compare `gpu_bins` and `direct_columns` with the indexed kernels in `sprite_gpu_timing_summary`. For comparisons with earlier CPU timings, add `schedule_ms` and `tile_lists_ms` to `build_ms` in `sprite_host_phase_summary`.
+
+Revision 40 keeps `game_logic_ms` and `gui_ms` as totals. The `tick_*_ms` values break down simulation work for the `game_ticks` executed during the frame. The `gui_input_ms`, `gui_desktop_ms` and `gui_labels_ms` values are included in GUI time. Count these details only once. Use `computed_projections`, `reused_projections` and `skipped_projections` to compare the two landscape passes during normal rendering.
+
+For sprite spans above 32 draws, `coarse_bins` filters ordered 64×64 candidate lists into 16×16 GPU tiles. The shader handles successive groups of 256 candidates in order. The indexed path remains available if shader creation fails. `sprite_optimization_summary` reports these spans in `coarse_spans` and `coarse_commands` separately from `gpu_assigned_commands`. The `gui_snapshot_*` counters track reuse of unchanged HUD images and tiles.
+
+Revision 41 reports `gui_snapshot_ms` separately within `gui_ms`. Add it to `gui_desktop_ms` when comparing desktop work with revision 40. True-color GUI backgrounds reuse the snapshot for their load generation. Verify rechecks pixels and reports `gui_generation_checks` and `gui_generation_mismatches`. Mutable and indexed images retain pixel checks.
+
+Within `tick_moveables_ms`, use `tick_human_ms`, `tick_animal_ms` and `tick_vehicle_ms` for totals by type. The remaining time includes array scans and removals. The cross-type totals `tick_path_ms` (next-direction searches) and `tick_ai_ms` (conditions, movement callbacks and AI updates) are already included in the type totals.
+
+On Windows, add `-gfx_sprite_bins:2` to a profiling run to alternate between 31-frame blocks of GPU filtering (`sprite_bins=1`, default) and indexed lists (`sprite_bins=0`). Use `-gfx_sprite_bins:0` for a dedicated indexed run. Compare `coarse_bins` with `indexed_large` per target in `sprite_gpu_timing_summary`. Both sample all spans above 32 draws every 16th frame. Check commands and `dirty_pixels` per sample for similar workloads before comparing `avg_ms` or `ns_per_command`.
+
+The Windows profiler polls GPU completion events for the previous and current frame around Present. The `gpu_prev_*` and `gpu_current_*` fields use 1 for complete, 0 for pending and -1 for unavailable. Pending work may still be buffered by the driver. A change during Present shows overlapping GPU progress and cannot establish the cause of a stall on its own. `present_probe_ms` measures polling and marker overhead separately from `present_ms`.
 
 For a terrain-input comparison, use the same save, camera route, resolution and zoom sequence in both runs. On Windows, add `-gfx_terrain_cpu_rows:1` to compare CPU terrain rasterization with the default GPU path. Combine it with `-gfx_terrain_immutable_inputs:1` for the older baseline with per-pass buffers. Run pixel verification separately with `-log:renderer -gfx_renderer_verify:1`.
 
