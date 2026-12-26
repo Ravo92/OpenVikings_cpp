@@ -19,6 +19,7 @@
 
 #include <d3d11.h>
 #include "gSpriteShaderCS.h"
+#include "gSpriteShaderCSBinned.h"
 #include "gSpriteShaderCSMatrix.h"
 #include <wrl/client.h>
 #include <algorithm>
@@ -121,10 +122,12 @@ namespace NRemaster::Rendering
 			std::size_t bytes;
 			// Exclusive end of all source reads through each destination row.
 			std::vector<UINT> matrixReach;
+			SRectangle matrixBounds{ 0, 0, 0, 0 };
 
 			void PrepareMatrixReach()
 			{
 				matrixReach.resize(rectangle.height);
+				int left = rectangle.width, right = 0, top = rectangle.height, bottom = 0;
 				UINT reach = 0;
 
 				for (int y = 0; y < rectangle.height; ++y)
@@ -134,12 +137,30 @@ namespace NRemaster::Rendering
 
 					for (int x = 0; x < rectangle.width; ++x)
 					{
-						rowOffset = (std::max)(rowOffset, row[x].value & 255u);
+						// 0049827D copies within the same column. Transparent
+						// pixels and zero displacements cannot change the image.
+						const auto delta = row[x].value & 255u;
+
+						if ((row[x].value & 65536u) == 0 || !delta)
+							continue;
+
+						left = (std::min)(left, x);
+						right = (std::max)(right, x + 1);
+						rowOffset = (std::max)(rowOffset, delta);
+					}
+
+					if (rowOffset)
+					{
+						top = (std::min)(top, y);
+						bottom = y + 1;
 					}
 
 					reach = (std::max)(reach, static_cast<UINT>(y + 1) + rowOffset);
 					matrixReach[y] = reach;
 				}
+
+				if (right > left)
+					matrixBounds = SRectangle(left, top, right - left, bottom - top);
 			}
 
 			std::size_t MatrixBytes() const
@@ -183,6 +204,33 @@ namespace NRemaster::Rendering
 			SRectangle view{ 0, 0, 0, 0 };
 		};
 
+		// World BOBs replay from their manager, ID and local coordinates.
+		// Keep the exact palette version but no projection, GPU image or view.
+		struct SReplaySprite
+		{
+			const void* manager;
+			std::uint32_t id;
+			std::int32_t x, y;
+			ESpriteMode mode;
+			std::uint32_t factor;
+			std::shared_ptr<SPalette> palette;
+			std::array<std::uint8_t, 3> effectColour;
+			bool effectHud;
+		};
+
+		static const SCommand& Expand(const SCommand& command)
+		{
+
+			return command;
+		}
+
+		static SCommand Expand(const SReplaySprite& sprite)
+		{
+			const SRectangle unused(0, 0, 0, 0);
+
+			return { sprite.manager, sprite.id, sprite.x, sprite.y, sprite.mode, sprite.factor, unused, unused, nullptr, sprite.palette, sprite.effectColour, sprite.effectHud };
+		}
+
 		struct SConstants
 		{
 			SRectangle placed, clipped;
@@ -204,6 +252,7 @@ namespace NRemaster::Rendering
 			SRectangle dirty;
 			UINT tileX, tileY, columns, rangeBase;
 			UINT activeTileBase = 0, activeTileCount = 0;
+			bool gpuBins = false;
 		};
 
 		struct SBuildBuffers
@@ -266,6 +315,8 @@ namespace NRemaster::Rendering
 			Dispatch,
 			Checkpoint,
 			Cleanup,
+			Schedule,
+			TileLists,
 			Count
 		};
 
@@ -295,10 +346,21 @@ namespace NRemaster::Rendering
 		static_assert(sizeof(SFrame) == 80);
 		ComPtr<ID3D11Device> device;
 		ComPtr<ID3D11DeviceContext> context;
-		ComPtr<ID3D11ComputeShader> shader, matrixShader;
+		ComPtr<ID3D11ComputeShader> shader, matrixShader, binnedShader;
 		ComPtr<ID3D11Buffer> constants;
 		std::array<SImagePool, 2> imagePools;
-		std::array<std::array<SInput, 4>, 2> inputSets;
+
+		// Different passes overwrite unrelated data when they share one baseline.
+		enum class EInputStream : std::size_t
+		{
+			World,
+			WorldMatrix,
+			WorldRemap,
+			Hud,
+			Count
+		};
+
+		std::array<std::array<SInput, 4>, static_cast<std::size_t>(EInputStream::Count)> inputSets;
 		std::unique_ptr<CBitmapRenderer> bitmaps;
 		std::shared_ptr<SPalette> remapPalette;
 		bool batchRecorded = false;
@@ -309,7 +371,7 @@ namespace NRemaster::Rendering
 		std::size_t bitmapCacheBytes = 0;
 		std::unordered_map<const CBitmap*, SSnapshotSource> snapshotSources;
 		std::size_t snapshotSourceBytes = 0;
-		std::unordered_map<const CPalette*, std::shared_ptr<SPalette>> palettes;
+		std::unordered_map<const CPalette*, std::array<std::shared_ptr<SPalette>, 2>> palettes;
 		std::vector<SCommand> commands;
 		SBuildBuffers build;
 		std::uint64_t buildBufferGrows = 0, buildBufferTrims = 0;
@@ -343,6 +405,16 @@ namespace NRemaster::Rendering
 		std::uint64_t drawAreaCommands = 0;
 		std::uint64_t mixedBatches = 0, pixelDispatches = 0, matrixDispatches = 0, parallelCommands = 0;
 		std::uint64_t sparsePasses = 0, skippedTiles = 0;
+
+		struct SOptimizationProfile
+		{
+			std::uint64_t gpuBinSpans = 0, directColumns = 0, gpuBinCommands = 0, compactBytes = 0;
+			std::array<std::uint64_t, 4> uploaded{ };
+			std::uint64_t matrixTrimmedPixels = 0, identityMatrices = 0;
+			std::uint64_t paletteHits = 0, paletteMisses = 0, replayBytesSaved = 0;
+			std::uint64_t unchangedInputs = 0, deltaUpdates = 0, reusedBlocks = 0;
+		} optimization;
+
 		std::uint64_t scheduledBatches = 0, originalPassTotal = 0, scheduledPassTotal = 0, peakPasses = 0;
 		std::uint64_t darkenCommands = 0;
 		std::uint64_t hudBatches = 0, mixedViewHudBatches = 0, groupedHudCommands = 0;
@@ -350,7 +422,7 @@ namespace NRemaster::Rendering
 		std::array<SBarrierSummary, 16> barrierSummaries{ };
 		const char* flushReason = "explicit";
 		std::array<SCpuProfile, 4> cpuProfiles;
-		static constexpr std::array<const char*, 2> GpuKernels{ "pixels", "matrix" };
+		static constexpr std::array<const char*, 4> GpuKernels{ "pixels", "matrix", "gpu_bins", "direct_columns" };
 		std::array<SGpuProfile, 2 * GpuKernels.size()> gpuProfiles;
 		std::vector<SGpuSample> gpuSamples;
 		std::size_t nextGpuSample = 0;
@@ -465,7 +537,7 @@ namespace NRemaster::Rendering
 				sample.pending = false;
 			}
 
-			Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_profile_unavailable", "revision=38 operation=%s HRESULT=0x%08X; timing disabled", operation, static_cast<unsigned>(result));
+			Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_profile_unavailable", "revision=39 operation=%s HRESULT=0x%08X; timing disabled", operation, static_cast<unsigned>(result));
 		}
 
 		void PollGpuSamples()
@@ -546,7 +618,7 @@ namespace NRemaster::Rendering
 			if (!Logging::Enabled(Logging::ECategory::Renderer) || !gpuProfileAvailable)
 				return nullptr;
 
-			const std::size_t kernel = span.columnMode ? 1u : 0u;
+			const std::size_t kernel = (span.columnMode ? 1u : 0u) + (span.gpuBins ? 2u : 0u);
 			const std::size_t group = (pendingHud ? GpuKernels.size() : 0u) + kernel;
 
 			if (gpuCandidates[group]++ % 16 != 0)
@@ -646,7 +718,7 @@ namespace NRemaster::Rendering
 						total += times[i];
 					}
 
-					Logging::Event(Logging::ECategory::Renderer, "sprite_host_phase_summary", "revision=38 target=%s kernel=%s batches=%llu failed_batches=%llu total_ms=%.3f max_batch_ms=%.3f profiler_poll_ms=%.3f initialize_ms=%.3f target_ms=%.3f images_ms=%.3f build_ms=%.3f inputs_ms=%.3f replay_pack_ms=%.3f journal_ms=%.3f dispatch_host_ms=%.3f checkpoint_ms=%.3f cleanup_ms=%.3f", target, kernel, static_cast<unsigned long long>(cpu.batches), static_cast<unsigned long long>(cpu.failedBatches), total, static_cast<double>(cpu.maximumTicks) * factor, times[0], times[1], times[2], times[3], times[4], times[5], times[6], times[7], times[8], times[9], times[10]);
+					Logging::Event(Logging::ECategory::Renderer, "sprite_host_phase_summary", "revision=39 target=%s kernel=%s batches=%llu failed_batches=%llu total_ms=%.3f max_batch_ms=%.3f profiler_poll_ms=%.3f initialize_ms=%.3f target_ms=%.3f images_ms=%.3f build_ms=%.3f inputs_ms=%.3f replay_pack_ms=%.3f journal_ms=%.3f dispatch_host_ms=%.3f checkpoint_ms=%.3f cleanup_ms=%.3f schedule_ms=%.3f tile_lists_ms=%.3f", target, kernel, static_cast<unsigned long long>(cpu.batches), static_cast<unsigned long long>(cpu.failedBatches), total, static_cast<double>(cpu.maximumTicks) * factor, times[0], times[1], times[2], times[3], times[4], times[5], times[6], times[7], times[8], times[9], times[10], times[11], times[12]);
 					cpu = { };
 				}
 			}
@@ -658,7 +730,7 @@ namespace NRemaster::Rendering
 
 				if (gpu.samples != 0)
 				{
-					Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_timing_summary", "revision=38 scope=compute_dispatch target=%s kernel=%s samples=%llu commands=%llu pixels=%llu sum_ms=%.6f avg_ms=%.6f max_ms=%.6f", target, GpuKernels[group % GpuKernels.size()], static_cast<unsigned long long>(gpu.samples), static_cast<unsigned long long>(gpu.commands), static_cast<unsigned long long>(gpu.pixels), gpu.milliseconds, gpu.milliseconds / static_cast<double>(gpu.samples), gpu.maximumMilliseconds);
+					Logging::Event(Logging::ECategory::Renderer, "sprite_gpu_timing_summary", "revision=39 scope=compute_dispatch target=%s kernel=%s samples=%llu commands=%llu pixels=%llu sum_ms=%.6f avg_ms=%.6f max_ms=%.6f", target, GpuKernels[group % GpuKernels.size()], static_cast<unsigned long long>(gpu.samples), static_cast<unsigned long long>(gpu.commands), static_cast<unsigned long long>(gpu.pixels), gpu.milliseconds, gpu.milliseconds / static_cast<double>(gpu.samples), gpu.maximumMilliseconds);
 					gpu = { };
 				}
 			}
@@ -668,7 +740,21 @@ namespace NRemaster::Rendering
 
 				                                   return sample.pending;
 			                                   });
-			Logging::Event(Logging::ECategory::Renderer, "sprite_profile_status", "revision=38 cpu_available=%u gpu_available=%u qpc_frequency=%llu gpu_interval_per_class=16 gpu_slots=%zu requested=%llu queued=%llu skipped=%llu dropped=%llu query_errors=%llu pending=%llu cpu_clock_errors=%llu", static_cast<unsigned>(cpuProfileAvailable), static_cast<unsigned>(gpuProfileAvailable), static_cast<unsigned long long>(profileFrequency), gpuSamples.size(), static_cast<unsigned long long>(gpuRequests), static_cast<unsigned long long>(gpuQueued), static_cast<unsigned long long>(gpuSkipped), static_cast<unsigned long long>(gpuDropped), static_cast<unsigned long long>(gpuFailures), static_cast<unsigned long long>(pending), static_cast<unsigned long long>(cpuClockFailures));
+			Logging::Event(Logging::ECategory::Renderer, "sprite_profile_status", "revision=39 cpu_available=%u gpu_available=%u qpc_frequency=%llu gpu_interval_per_class=16 gpu_slots=%zu requested=%llu queued=%llu skipped=%llu dropped=%llu query_errors=%llu pending=%llu cpu_clock_errors=%llu", static_cast<unsigned>(cpuProfileAvailable), static_cast<unsigned>(gpuProfileAvailable), static_cast<unsigned long long>(profileFrequency), gpuSamples.size(), static_cast<unsigned long long>(gpuRequests), static_cast<unsigned long long>(gpuQueued), static_cast<unsigned long long>(gpuSkipped), static_cast<unsigned long long>(gpuDropped), static_cast<unsigned long long>(gpuFailures), static_cast<unsigned long long>(pending), static_cast<unsigned long long>(cpuClockFailures));
+
+			std::uint64_t residentBytes = 0;
+
+			for (const auto& stream : inputSets)
+			{
+				for (const auto& input : stream)
+				{
+					residentBytes += input.capacity;
+				}
+			}
+
+			const auto& stats = optimization;
+			Logging::Event(Logging::ECategory::Renderer, "sprite_optimization_summary", "revision=39 gpu_bin_spans=%llu direct_column_spans=%llu gpu_assigned_commands=%llu compact_range_bytes_saved=%llu matrix_trimmed_pixels=%llu identity_matrices=%llu palette_hits=%llu palette_misses=%llu replay_bytes_saved=%llu resident_input_bytes=%llu unchanged_inputs=%llu delta_updates=%llu reused_blocks=%llu palette_upload_bytes=%llu draw_upload_bytes=%llu range_upload_bytes=%llu index_upload_bytes=%llu", stats.gpuBinSpans, stats.directColumns, stats.gpuBinCommands, stats.compactBytes, stats.matrixTrimmedPixels, stats.identityMatrices, stats.paletteHits, stats.paletteMisses, stats.replayBytesSaved, residentBytes, stats.unchangedInputs, stats.deltaUpdates, stats.reusedBlocks, stats.uploaded[0], stats.uploaded[1], stats.uploaded[2], stats.uploaded[3]);
+			optimization = { };
 			gpuRequests = gpuQueued = gpuSkipped = gpuDropped = gpuFailures = cpuClockFailures = 0;
 		}
 
@@ -785,8 +871,11 @@ namespace NRemaster::Rendering
 			return true;
 		}
 
-		bool UpdateInput(SInput& input, const void* data, UINT bytes, UINT stride, bool structured)
+		bool UpdateInput(SInput& input, const void* data, UINT bytes, UINT stride, bool structured, std::uint64_t& uploaded)
 		{
+			if (bytes == 0)
+				return true;
+
 			if (bytes > input.capacity)
 			{
 				UINT elements = 64;
@@ -811,7 +900,7 @@ namespace NRemaster::Rendering
 				D3D11_SHADER_RESOURCE_VIEW_DESC resource{ };
 				resource.Format = structured ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_UINT;
 				resource.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-				resource.Buffer.NumElements = elements;
+				resource.Buffer.NumElements = description.ByteWidth / stride;
 
 				if (!Check(device->CreateShaderResourceView(buffer.Get(), &resource, &view), "input_view"))
 					return false;
@@ -823,56 +912,98 @@ namespace NRemaster::Rendering
 				++inputBufferGrows;
 			}
 
-			// The immediate context orders the update after earlier dispatches using this buffer.
+			// Compare against the bytes actually resident in this stream, including
+			// the valid tail of an earlier, longer batch. No hash-only cache hits.
 			const auto* source = static_cast<const std::uint8_t*>(data);
 			auto& previous = input.previous;
-			UINT first = 0, end = bytes;
-			const UINT block = stride * 64;
+			const auto valid = static_cast<UINT>(previous.size());
 
-			// Compare whole elements, never hashes. Keep one contiguous upload even
-			// when only part of the command stream or palette changed.
-
-			if (bytes <= previous.capacity() || bytes <= bitmaps->AvailableCacheBytes())
+			if (bytes > valid && (bytes <= previous.capacity() || bytes <= bitmaps->AvailableCacheBytes()))
 			{
-				while (first < end)
-				{
-					const UINT size = (std::min)(block, end - first);
-
-					if (first + size > previous.size() || std::memcmp(source + first, previous.data() + first, size) != 0)
-						break;
-
-					first += size;
-				}
-
-				while (end <= previous.size() && end - first >= block && std::memcmp(source + end - block, previous.data() + end - block, block) == 0)
-				{
-					end -= block;
-				}
-
 				try
 				{
 					previous.resize(bytes);
-					std::memcpy(previous.data() + first, source + first, end - first);
 				}
 				catch (const std::bad_alloc&)
 				{
 					previous.clear();
 				}
 			}
-			else
-			{
-				previous.clear();
-			}
 
-			avoidedInputBytes += bytes - (end - first);
-
-			if (end > first)
+			const auto upload = [&](UINT first, UINT end)
 			{
 				const D3D11_BOX area{ first, 0, 0, end, 1, 1 };
 				context->UpdateSubresource(input.buffer.Get(), 0, &area, source + first, 0, 0);
 				++inputBufferUpdates;
 				inputUploadBytes += end - first;
+				uploaded += end - first;
+
+				if (end - first < bytes)
+					++optimization.deltaUpdates;
+			};
+
+			if (previous.size() < bytes)
+			{
+				previous.clear();
+				upload(0, bytes);
+
+				return true;
 			}
+
+			if (valid >= bytes && std::memcmp(source, previous.data(), bytes) == 0)
+			{
+				++optimization.unchangedInputs;
+				avoidedInputBytes += bytes;
+
+				return true;
+			}
+
+			if (valid == 0)
+			{
+				std::memcpy(previous.data(), source, bytes);
+				upload(0, bytes);
+
+				return true;
+			}
+
+			// Coalesce nearby dirty blocks to avoid a driver call for every
+			// animated sprite. All comparisons and upload boxes align to elements.
+			const UINT block = (std::max)(16u, 1024u / stride) * stride;
+			constexpr UINT mergeGap = 4096;
+			UINT first = bytes, end = 0, sent = 0;
+
+			for (UINT offset = 0; offset < bytes;)
+			{
+				const UINT size = (std::min)(block, bytes - offset);
+
+				if (offset + size <= valid && std::memcmp(source + offset, previous.data() + offset, size) == 0)
+				{
+					++optimization.reusedBlocks;
+				}
+				else
+				{
+					if (first != bytes && offset - end >= mergeGap)
+					{
+						upload(first, end);
+						sent += end - first;
+						first = bytes;
+					}
+
+					first = (std::min)(first, offset);
+					end = offset + size;
+					std::memcpy(previous.data() + offset, source + offset, size);
+				}
+
+				offset += size;
+			}
+
+			if (first != bytes)
+			{
+				upload(first, end);
+				sent += end - first;
+			}
+
+			avoidedInputBytes += bytes - sent;
 
 			return true;
 		}
@@ -1124,41 +1255,48 @@ namespace NRemaster::Rendering
 
 		std::shared_ptr<SPalette> Palette(CPalette* source, ESpriteMode mode)
 		{
-			std::array<UINT, 512> values{ };
-			std::memcpy(values.data(), source->GetColorData(), 1024);
+			// Raw colors can change through GetColorData(), independently of the
+			// true-color table. Validate both in place before reusing a snapshot.
+			const bool shade = mode == ESpriteMode::Shade;
+			const auto* colors = source->GetColorData();
+			const auto* table = shade ? nullptr : Palette_GetTrueColorTablePtr(source);
 
-			if (mode != ESpriteMode::Shade)
+			if (!shade && table == nullptr)
+				return nullptr;
+
+			const auto found = palettes.find(source);
+
+			if (found != palettes.end())
 			{
-				const auto* table = Palette_GetTrueColorTablePtr(source);
+				const auto& cached = found->second[shade];
 
-				if (table == nullptr)
-					return nullptr;
+				if (cached && std::memcmp(cached->values.data(), colors, 1024) == 0 && (shade || std::memcmp(cached->values.data() + 256, table, 1024) == 0))
+				{
+					++optimization.paletteHits;
 
-				std::memcpy(values.data() + 256, table, 1024);
+					return cached;
+				}
 			}
 
-			auto found = palettes.find(source);
-
-			if (found != palettes.end() && found->second->values == values)
-				return found->second;
-
+			++optimization.paletteMisses;
 			auto palette = std::make_shared<SPalette>(*source);
-			palette->values = values;
+			std::memcpy(palette->values.data(), colors, 1024);
 
-			if (mode != ESpriteMode::Shade)
+			if (!shade)
 			{
-				auto* table = const_cast<UINT*>(Palette_GetTrueColorTablePtr(&palette->palette));
+				auto* copy = const_cast<UINT*>(Palette_GetTrueColorTablePtr(&palette->palette));
 
-				if (table == nullptr)
+				if (copy == nullptr)
 					return nullptr;
 
-				std::memcpy(table, values.data() + 256, 1024);
+				std::memcpy(palette->values.data() + 256, table, 1024);
+				std::memcpy(copy, table, 1024);
 			}
 
 			if (bitmaps->AvailableCacheBytes() < sizeof(SPalette))
 				palettes.clear();
 
-			palettes[source] = palette;
+			palettes[source][shade] = palette;
 
 			return palette;
 		}
@@ -1178,7 +1316,12 @@ namespace NRemaster::Rendering
 			if (!Check(device->CreateComputeShader(gSpriteShaderCSMatrix, sizeof(gSpriteShaderCSMatrix), nullptr, &matrixShader), "matrix_shader"))
 				return false;
 
-			Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_ready", "revision=38 matrix_scheduler=2; resident root surfaces, ordered copies and palette remaps; checkpoint only for CPU access or verification");
+			// A missing optional kernel still permits the indexed GPU path.
+
+			if (FAILED(device->CreateComputeShader(gSpriteShaderCSBinned, sizeof(gSpriteShaderCSBinned), nullptr, &binnedShader)))
+				Logging::Event(Logging::ECategory::Renderer, "sprite_binning_unavailable", "using indexed tile lists");
+
+			Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_ready", "revision=39 matrix_scheduler=3; resident root surfaces, ordered copies and palette remaps; checkpoint only for CPU access or verification");
 
 			return true;
 		}
@@ -1204,13 +1347,15 @@ namespace NRemaster::Rendering
 			}
 		}
 
-		static void Replay(CBitmap* destination, const std::vector<SCommand>& commands, bool hud = false)
+		template <class Record>
+		static void Replay(CBitmap* destination, const std::vector<Record>& commands, bool hud = false)
 		{
 			std::optional<CBitmap> alias;
 			SRectangle currentView(0, 0, 0, 0);
 
-			for (const auto& command : commands)
+			for (const auto& record : commands)
 			{
+				const auto& command = Expand(record);
 				auto* bitmap = destination;
 
 				if (hud)
@@ -1729,44 +1874,64 @@ namespace NRemaster::Rendering
 			return true;
 		}
 
-		// Distant sprites in the same pass can leave most of its bounding box
-		// empty. Append only occupied tile origins to the existing range buffer.
-		void PackActiveTiles(std::size_t& inputRangeElements, std::size_t rangeCapacity)
+		// Once the indices are complete, counts is free for scratch use. Compact
+		// occupied ranges first, then append their origins. Neither write can
+		// overtake the next unread span because two entries must fit per tile.
+		std::size_t PackActiveTiles()
 		{
 			auto& ranges = build.ranges;
+			std::size_t output = 0;
 
 			for (auto& span : build.spans)
 			{
-				if (span.columnMode)
+				if (span.gpuBins)
 					continue;
 
 				const auto& area = span.dirty;
-				const UINT rows = (area.y + area.height - 1) / 32 - span.tileY + 1;
+				const UINT rows = span.columnMode ? 1u : (area.y + area.height - 1) / 32 - span.tileY + 1;
 				const UINT tiles = span.columns * rows;
-				const auto* counts = build.counts.data() + span.rangeBase;
-				const auto active = tiles - static_cast<UINT>(std::count(counts, counts + tiles, 0u));
+				const auto source = span.rangeBase;
+				span.rangeBase = static_cast<UINT>(output);
+				UINT active = 0;
 
-				// Four 8x8 groups per axis cover one tile. Keep a dense dispatch
-				// unless the list saves at least half the threads.
+				if (!span.columnMode)
+				{
+					for (UINT tile = 0; tile < tiles; ++tile)
+					{
+						if (ranges[source + tile][1])
+							build.counts[active++] = tile;
+					}
+				}
 
-				if (!active || active > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION / 4 || active * 2048ull > static_cast<std::uint64_t>(area.width) * area.height || inputRangeElements + active > rangeCapacity)
+				if (!active || active > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION / 4 || active * 2048ull > static_cast<std::uint64_t>(area.width) * area.height)
+				{
+					if (output != source)
+						std::memmove(ranges.data() + output, ranges.data() + source, tiles * sizeof(ranges[0]));
+
+					output += tiles;
 					continue;
+				}
 
-				span.activeTileBase = static_cast<UINT>(inputRangeElements);
+				for (UINT i = 0; i < active; ++i)
+				{
+					ranges[output++] = ranges[source + build.counts[i]];
+				}
+
+				span.activeTileBase = static_cast<UINT>(output);
 				span.activeTileCount = active;
 
-				if (ranges.size() < inputRangeElements + active)
-					ranges.resize(inputRangeElements + active);
-
-				for (UINT tile = 0; tile < tiles; ++tile)
+				for (UINT i = 0; i < active; ++i)
 				{
-					if (counts[tile])
-						ranges[inputRangeElements++] = { (span.tileX + tile % span.columns) * 32, (span.tileY + tile / span.columns) * 32 };
+					const UINT tile = build.counts[i];
+					ranges[output++] = { (span.tileX + tile % span.columns) * 32, (span.tileY + tile / span.columns) * 32 };
 				}
 
 				++sparsePasses;
 				skippedTiles += tiles - active;
+				optimization.compactBytes += (tiles - active) * sizeof(ranges[0]);
 			}
+
+			return output;
 		}
 
 		bool Render()
@@ -1804,6 +1969,7 @@ namespace NRemaster::Rendering
 			auto dirty = dispatchArea(commands.front().clipped, commands.front().view);
 			bool columnMode = false;
 			bool previousMatrix = false;
+			bool compactReplay = !pendingHud;
 			std::size_t originalPasses = 0;
 
 			for (const auto& command : commands)
@@ -1819,6 +1985,7 @@ namespace NRemaster::Rendering
 				originalPasses += originalPasses == 0 || matrix != previousMatrix;
 				previousMatrix = matrix;
 				columnMode |= matrix;
+				compactReplay &= command.manager != nullptr && command.image != nullptr && !command.image->snapshot;
 			}
 
 			if (dirty.width <= 0 || dirty.height <= 0)
@@ -1833,7 +2000,9 @@ namespace NRemaster::Rendering
 
 			// With at most two runs neither can merge. Otherwise order disjoint
 			// work by dependencies and keep the original order if it is already optimal.
+			phases.Next(EPhase::Schedule);
 			const bool scheduled = columnMode && !pendingHud && originalPasses > 2 && ScheduleMatrixPasses(dirty, originalPasses);
+			phases.Next(EPhase::TileLists);
 			const auto drawAt = [&](std::size_t index) -> const SCommand&
 			{
 
@@ -1848,10 +2017,12 @@ namespace NRemaster::Rendering
 				const bool columns = drawAt(first).mode == ESpriteMode::EffectMatrix;
 				std::size_t end = first + 1;
 				auto area = dispatchArea(drawAt(first).clipped, drawAt(first).view);
+				std::uint64_t coverage = static_cast<std::uint64_t>(area.width) * (columns ? 1 : area.height);
 
 				while (end < commands.size() && (drawAt(end).mode == ESpriteMode::EffectMatrix) == columns)
 				{
 					const auto next = dispatchArea(drawAt(end).clipped, drawAt(end).view);
+					coverage += static_cast<std::uint64_t>(next.width) * (columns ? 1 : next.height);
 					const int right = (std::max)(area.x + area.width, next.x + next.width);
 					const int bottom = (std::max)(area.y + area.height, next.y + next.height);
 					area.x = (std::min)(area.x, next.x);
@@ -1864,18 +2035,31 @@ namespace NRemaster::Rendering
 				const UINT tileX = area.x / 32, tileY = area.y / 32;
 				const UINT width = (area.x + area.width - 1) / 32 - tileX + 1;
 				const UINT height = columns ? 1u : (area.y + area.height - 1) / 32 - tileY + 1;
-				const auto elements = static_cast<std::size_t>(width) * height;
+				// One bit per draw in CSBinned. Prefer indexed tiles for widely
+				// separated sprites and indexed columns for low horizontal overlap.
+				const auto footprint = static_cast<std::uint64_t>(area.width) * area.height;
+				const bool gpuBins = columns ? (end - first) * static_cast<std::uint64_t>(area.width) <= 2 * coverage
+				                             : binnedShader && end - first <= std::numeric_limits<UINT>::digits && footprint <= 2 * coverage;
+				const auto elements = gpuBins ? 0 : static_cast<std::size_t>(width) * height;
 
 				if (elements > rangeCapacity - rangeElements)
 					return false;
 
 				spans.push_back({ first, end, columns, area, tileX, tileY, width, static_cast<UINT>(rangeElements) });
+				spans.back().gpuBins = gpuBins;
+
+				if (gpuBins)
+				{
+					optimization.gpuBinSpans += !columns;
+					optimization.directColumns += columns;
+					optimization.gpuBinCommands += end - first;
+				}
+
 				rangeElements += elements;
 				first = end;
 			}
 
 			auto& ranges = build.ranges;
-			auto inputRangeElements = rangeElements;
 
 			if (ranges.size() < rangeElements)
 				ranges.resize(rangeElements);
@@ -1903,6 +2087,9 @@ namespace NRemaster::Rendering
 
 			for (const auto& span : spans)
 			{
+				if (span.gpuBins)
+					continue;
+
 				for (std::size_t i = span.first; i < span.end; ++i)
 				{
 					const auto& command = drawAt(i);
@@ -1915,11 +2102,8 @@ namespace NRemaster::Rendering
 				}
 			}
 
-			if (references == 0 || references > bitmaps->BufferElements(sizeof(UINT)))
+			if (references > bitmaps->BufferElements(sizeof(UINT)))
 				return false;
-
-			if (scheduled)
-				PackActiveTiles(inputRangeElements, rangeCapacity);
 
 			UINT offset = 0;
 
@@ -1935,6 +2119,7 @@ namespace NRemaster::Rendering
 			if (indices.size() < references)
 				indices.resize(static_cast<std::size_t>(references));
 
+			phases.Next(EPhase::Build);
 			auto& draws = build.draws;
 			draws.clear();
 			draws.reserve(commands.size());
@@ -1964,7 +2149,9 @@ namespace NRemaster::Rendering
 				{
 					indices[counts[tile]++] = draw;
 				};
-				visitTiles(spans[spanIndex], clipped, addIndex);
+
+				if (!spans[spanIndex].gpuBins)
+					visitTiles(spans[spanIndex], clipped, addIndex);
 
 				UINT colorOffset = 0;
 
@@ -2054,48 +2241,83 @@ namespace NRemaster::Rendering
 				draws.push_back(data);
 			}
 
+			phases.Next(EPhase::TileLists);
+			const auto inputRangeElements = scheduled ? PackActiveTiles() : rangeElements;
 			buildBufferGrows += build.RetainedBytes() > retainedBefore;
 
 			phases.Next(EPhase::Inputs);
-			auto& inputs = inputSets[pendingHud ? 1 : 0];
+			const auto stream = pendingHud ? EInputStream::Hud : columnMode                                       ? EInputStream::WorldMatrix
+			                                                 : commands.front().mode == ESpriteMode::PaletteRemap ? EInputStream::WorldRemap
+			                                                                                                      : EInputStream::World;
+			auto& inputs = inputSets[static_cast<std::size_t>(stream)];
 
-			if (!UpdateInput(inputs[0], colors.data(), static_cast<UINT>(colors.size() * sizeof(UINT)), sizeof(UINT), false) || !UpdateInput(inputs[1], draws.data(), static_cast<UINT>(draws.size() * sizeof(SConstants)), sizeof(SConstants), true) || !UpdateInput(inputs[2], ranges.data(), static_cast<UINT>(inputRangeElements * sizeof(ranges[0])), sizeof(ranges[0]), true) || !UpdateInput(inputs[3], indices.data(), static_cast<UINT>(references * sizeof(UINT)), sizeof(UINT), false))
+			if (!UpdateInput(inputs[0], colors.data(), static_cast<UINT>(colors.size() * sizeof(UINT)), sizeof(UINT), false, optimization.uploaded[0]))
+				return false;
+
+			if (!UpdateInput(inputs[1], draws.data(), static_cast<UINT>(draws.size() * sizeof(SConstants)), sizeof(SConstants), true, optimization.uploaded[1]))
+				return false;
+
+			if (!UpdateInput(inputs[2], ranges.data(), static_cast<UINT>(inputRangeElements * sizeof(ranges[0])), sizeof(ranges[0]), true, optimization.uploaded[2]))
+				return false;
+
+			if (!UpdateInput(inputs[3], indices.data(), static_cast<UINT>(references * sizeof(UINT)), sizeof(UINT), false, optimization.uploaded[3]))
 				return false;
 
 			phases.Next(EPhase::Replay);
-			// BOBs replay from their owners. Bitmap snapshots and Unicode masks remain owned until replay.
-			auto replayCommands = commands;
+			std::function<void()> replay;
 
-			for (auto& command : replayCommands)
+			if (compactReplay)
 			{
-				if (command.image != nullptr && command.image->snapshot)
-				{
-					auto& image = *command.image;
+				std::vector<SReplaySprite> recorded;
+				recorded.reserve(commands.size());
 
-					if (image.replaySlot >= replayInfo.assets.size() || replayInfo.assets[image.replaySlot].owner.get() != &image)
-					{
-						image.replaySlot = replayInfo.assets.size();
-						replayInfo.assets.push_back({ command.image, image.ReplayBytes() });
-					}
-				}
-				else
+				for (const auto& command : commands)
 				{
-					command.image.reset();
+					recorded.push_back({ command.manager, command.id, command.x, command.y, command.mode, command.factor, command.palette, command.effectColour, command.effectHud });
 				}
-			}
 
-			auto replay = [root = target.root, view = target.view, hud = pendingHud, recorded = std::move(replayCommands)]()
-			{
-				if (hud)
-				{
-					Replay(root, recorded, true);
-				}
-				else
+				optimization.replayBytesSaved += commands.size() * (sizeof(SCommand) - sizeof(SReplaySprite));
+				replay = [root = target.root, view = target.view, recorded = std::move(recorded)]()
 				{
 					CBitmap alias(root, view);
 					Replay(&alias, recorded);
+				};
+			}
+			else
+			{
+				auto replayCommands = commands;
+
+				for (auto& command : replayCommands)
+				{
+					if (command.image != nullptr && command.image->snapshot)
+					{
+						auto& image = *command.image;
+
+						if (image.replaySlot >= replayInfo.assets.size() || replayInfo.assets[image.replaySlot].owner.get() != &image)
+						{
+							image.replaySlot = replayInfo.assets.size();
+							replayInfo.assets.push_back({ command.image, image.ReplayBytes() });
+						}
+					}
+					else
+					{
+						command.image.reset();
+					}
 				}
-			};
+
+				replay = [root = target.root, view = target.view, hud = pendingHud, recorded = std::move(replayCommands)]()
+				{
+					if (hud)
+					{
+						Replay(root, recorded, true);
+					}
+					else
+					{
+						CBitmap alias(root, view);
+						Replay(&alias, recorded);
+					}
+				};
+			}
 
 			phases.Next(EPhase::Journal);
 
@@ -2120,15 +2342,15 @@ namespace NRemaster::Rendering
 			for (const auto& span : spans)
 			{
 				frame.dirty = span.dirty;
-				frame.tiles[0] = span.tileX;
-				frame.tiles[1] = span.tileY;
-				frame.tiles[2] = span.columns;
+				frame.tiles[0] = span.gpuBins ? static_cast<UINT>(span.first) : span.tileX;
+				frame.tiles[1] = span.gpuBins ? static_cast<UINT>(span.end - span.first) : span.tileY;
+				frame.tiles[2] = span.gpuBins ? 0u : span.columns;
 				frame.tiles[3] = static_cast<UINT>(target.view.height);
 				frame.origin[0] = target.view.x;
 				frame.origin[1] = target.view.y;
 				frame.origin[2] = static_cast<int>(span.rangeBase);
 				frame.origin[3] = span.activeTileCount ? static_cast<int>(span.activeTileBase + 1) : 0;
-				context->CSSetShader(span.columnMode ? matrixShader.Get() : shader.Get(), nullptr, 0);
+				context->CSSetShader(span.columnMode ? matrixShader.Get() : span.gpuBins ? binnedShader.Get() : shader.Get(), nullptr, 0);
 				context->UpdateSubresource(constants.Get(), 0, nullptr, &frame, 0, 0);
 				auto* gpuSample = BeginGpuSample(span);
 
@@ -2139,7 +2361,11 @@ namespace NRemaster::Rendering
 				}
 				else
 				{
-					if (span.activeTileCount)
+					if (span.gpuBins)
+					{
+						context->Dispatch((span.dirty.width + 15) / 16, (span.dirty.height + 15) / 16, 1);
+					}
+					else if (span.activeTileCount)
 					{
 						context->Dispatch(span.activeTileCount * 4, 4, 1);
 					}
@@ -2311,6 +2537,25 @@ namespace NRemaster::Rendering
 			{
 				image->PrepareMatrixReach();
 				mState->cacheBytes += image->MatrixBytes();
+			}
+
+			if (mode == ESpriteMode::EffectMatrix && !image->matrixReach.empty())
+			{
+				auto active = image->matrixBounds;
+				active.x += placed.x;
+				active.y += placed.y;
+				const auto pixels = static_cast<std::uint64_t>(clipped.width) * clipped.height;
+
+				if (!active.width || !active.IsTouching(clipped))
+				{
+					++mState->optimization.identityMatrices;
+					mState->optimization.matrixTrimmedPixels += pixels;
+
+					return true;
+				}
+
+				clipped.CutInside(active);
+				mState->optimization.matrixTrimmedPixels += pixels - static_cast<std::uint64_t>(clipped.width) * clipped.height;
 			}
 
 			auto colors = needsPalette ? mState->Palette(palette, mode) : nullptr;
@@ -2838,42 +3083,42 @@ namespace NRemaster::Rendering
 			barrier->submitMilliseconds += finished - started;
 
 			if (mState->diagnosticBatches++ < 8 || mState->disabled)
-				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_batch", "revision=38 reason=%s commands=%zu fills=%llu matrices=%llu submit_ms=%llu success=%u disabled=%u", reason, mState->commands.size(), static_cast<unsigned long long>(fills), static_cast<unsigned long long>(matrices), static_cast<unsigned long long>(finished - started), static_cast<unsigned>(success), static_cast<unsigned>(mState->disabled));
+				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_batch", "revision=39 reason=%s commands=%zu fills=%llu matrices=%llu submit_ms=%llu success=%u disabled=%u", reason, mState->commands.size(), static_cast<unsigned long long>(fills), static_cast<unsigned long long>(matrices), static_cast<unsigned long long>(finished - started), static_cast<unsigned>(success), static_cast<unsigned>(mState->disabled));
 
 			if (finished - mState->summaryStart >= 5000)
 			{
 				mState->ReportProfiles();
-				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_summary", "revision=38 batches=%llu hud_batches=%llu hud_mixed_view_batches=%llu hud_batch_commands=%llu sprites=%llu fills=%llu matrices=%llu column_batches=%llu remaps=%llu draw_area_commands=%llu darken_commands=%llu noop_matrices=%llu queue_breaks=%llu pass_ends=%llu max_batch_commands=%llu noop_shadows=%llu sprite_uploads=%llu sprite_upload_bytes=%llu pool_resets=%llu pool_capacity_bytes=%zu pool_used_bytes=%zu cached_bytes=%zu render_submit_ms=%llu input_buffer_grows=%llu input_buffer_updates=%llu input_upload_bytes=%llu bitmap_cache_bytes=%zu", static_cast<unsigned long long>(mState->batches), static_cast<unsigned long long>(mState->hudBatches), static_cast<unsigned long long>(mState->mixedViewHudBatches), static_cast<unsigned long long>(mState->groupedHudCommands), static_cast<unsigned long long>(mState->sprites), static_cast<unsigned long long>(mState->fills), static_cast<unsigned long long>(mState->matrixCommands), static_cast<unsigned long long>(mState->columnBatches), static_cast<unsigned long long>(mState->remaps), static_cast<unsigned long long>(mState->drawAreaCommands), static_cast<unsigned long long>(mState->darkenCommands), static_cast<unsigned long long>(mState->noopMatrices), static_cast<unsigned long long>(mState->queueBreaks), static_cast<unsigned long long>(mState->passEnds), static_cast<unsigned long long>(mState->maxBatchCommands), static_cast<unsigned long long>(mState->noopShadows), static_cast<unsigned long long>(mState->uploads), static_cast<unsigned long long>(mState->uploadBytes), static_cast<unsigned long long>(mState->poolResets), mState->imagePools[0].capacity + mState->imagePools[1].capacity, mState->imagePools[0].used + mState->imagePools[1].used, mState->cacheBytes, static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(mState->inputBufferGrows), static_cast<unsigned long long>(mState->inputBufferUpdates), static_cast<unsigned long long>(mState->inputUploadBytes), mState->bitmapCacheBytes);
+				Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_summary", "revision=39 batches=%llu hud_batches=%llu hud_mixed_view_batches=%llu hud_batch_commands=%llu sprites=%llu fills=%llu matrices=%llu column_batches=%llu remaps=%llu draw_area_commands=%llu darken_commands=%llu noop_matrices=%llu queue_breaks=%llu pass_ends=%llu max_batch_commands=%llu noop_shadows=%llu sprite_uploads=%llu sprite_upload_bytes=%llu pool_resets=%llu pool_capacity_bytes=%zu pool_used_bytes=%zu cached_bytes=%zu render_submit_ms=%llu input_buffer_grows=%llu input_buffer_updates=%llu input_upload_bytes=%llu bitmap_cache_bytes=%zu", static_cast<unsigned long long>(mState->batches), static_cast<unsigned long long>(mState->hudBatches), static_cast<unsigned long long>(mState->mixedViewHudBatches), static_cast<unsigned long long>(mState->groupedHudCommands), static_cast<unsigned long long>(mState->sprites), static_cast<unsigned long long>(mState->fills), static_cast<unsigned long long>(mState->matrixCommands), static_cast<unsigned long long>(mState->columnBatches), static_cast<unsigned long long>(mState->remaps), static_cast<unsigned long long>(mState->drawAreaCommands), static_cast<unsigned long long>(mState->darkenCommands), static_cast<unsigned long long>(mState->noopMatrices), static_cast<unsigned long long>(mState->queueBreaks), static_cast<unsigned long long>(mState->passEnds), static_cast<unsigned long long>(mState->maxBatchCommands), static_cast<unsigned long long>(mState->noopShadows), static_cast<unsigned long long>(mState->uploads), static_cast<unsigned long long>(mState->uploadBytes), static_cast<unsigned long long>(mState->poolResets), mState->imagePools[0].capacity + mState->imagePools[1].capacity, mState->imagePools[0].used + mState->imagePools[1].used, mState->cacheBytes, static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(mState->inputBufferGrows), static_cast<unsigned long long>(mState->inputBufferUpdates), static_cast<unsigned long long>(mState->inputUploadBytes), mState->bitmapCacheBytes);
 
 				for (std::size_t i = 0; i < mState->imagePools.size(); ++i)
 				{
 					auto& pool = mState->imagePools[i];
-					Logging::Event(Logging::ECategory::Renderer, "sprite_image_pool_summary", "revision=38 kind=%s uploads=%llu upload_bytes=%llu resets=%llu capacity_bytes=%zu used_bytes=%zu growth_copies=%llu growth_copy_bytes=%llu", i == 0 ? "sprites" : "snapshots", static_cast<unsigned long long>(pool.uploads), static_cast<unsigned long long>(pool.uploadBytes), static_cast<unsigned long long>(pool.resets), pool.capacity, pool.used, static_cast<unsigned long long>(pool.growthCopies), static_cast<unsigned long long>(pool.growthCopyBytes));
+					Logging::Event(Logging::ECategory::Renderer, "sprite_image_pool_summary", "revision=39 kind=%s uploads=%llu upload_bytes=%llu resets=%llu capacity_bytes=%zu used_bytes=%zu growth_copies=%llu growth_copy_bytes=%llu", i == 0 ? "sprites" : "snapshots", static_cast<unsigned long long>(pool.uploads), static_cast<unsigned long long>(pool.uploadBytes), static_cast<unsigned long long>(pool.resets), pool.capacity, pool.used, static_cast<unsigned long long>(pool.growthCopies), static_cast<unsigned long long>(pool.growthCopyBytes));
 					pool.uploads = pool.uploadBytes = pool.resets = pool.growthCopies = pool.growthCopyBytes = 0;
 				}
 
-				Logging::Event(Logging::ECategory::Renderer, "sprite_hud_budget_summary", "revision=38 shared_image_reuses=%llu command_limits=%llu tile_limits=%llu image_limits=%llu", static_cast<unsigned long long>(mState->sharedImageReuses), static_cast<unsigned long long>(mState->hudLimits[0]), static_cast<unsigned long long>(mState->hudLimits[1]), static_cast<unsigned long long>(mState->hudLimits[2]));
+				Logging::Event(Logging::ECategory::Renderer, "sprite_hud_budget_summary", "revision=39 shared_image_reuses=%llu command_limits=%llu tile_limits=%llu image_limits=%llu", static_cast<unsigned long long>(mState->sharedImageReuses), static_cast<unsigned long long>(mState->hudLimits[0]), static_cast<unsigned long long>(mState->hudLimits[1]), static_cast<unsigned long long>(mState->hudLimits[2]));
 				mState->sharedImageReuses = 0;
 				mState->hudLimits = { };
 
-				Logging::Event(Logging::ECategory::Renderer, "sprite_snapshot_transfer_summary", "revision=38 source_creates=%llu source_evictions=%llu full_uploads=%llu delta_uploads=%llu unchanged_reuses=%llu gpu_copies=%llu update_calls=%llu upload_bytes_saved=%llu source_bytes=%zu source_count=%zu", static_cast<unsigned long long>(mState->snapshotSourceCreates), static_cast<unsigned long long>(mState->snapshotSourceEvictions), static_cast<unsigned long long>(mState->snapshotFullUploads), static_cast<unsigned long long>(mState->snapshotDeltaUploads), static_cast<unsigned long long>(mState->snapshotSourceReuses), static_cast<unsigned long long>(mState->snapshotSourceCopies), static_cast<unsigned long long>(mState->snapshotUpdateCalls), static_cast<unsigned long long>(mState->snapshotUploadBytesSaved), mState->snapshotSourceBytes, mState->snapshotSources.size());
+				Logging::Event(Logging::ECategory::Renderer, "sprite_snapshot_transfer_summary", "revision=39 source_creates=%llu source_evictions=%llu full_uploads=%llu delta_uploads=%llu unchanged_reuses=%llu gpu_copies=%llu update_calls=%llu upload_bytes_saved=%llu source_bytes=%zu source_count=%zu", static_cast<unsigned long long>(mState->snapshotSourceCreates), static_cast<unsigned long long>(mState->snapshotSourceEvictions), static_cast<unsigned long long>(mState->snapshotFullUploads), static_cast<unsigned long long>(mState->snapshotDeltaUploads), static_cast<unsigned long long>(mState->snapshotSourceReuses), static_cast<unsigned long long>(mState->snapshotSourceCopies), static_cast<unsigned long long>(mState->snapshotUpdateCalls), static_cast<unsigned long long>(mState->snapshotUploadBytesSaved), mState->snapshotSourceBytes, mState->snapshotSources.size());
 				mState->snapshotSourceCreates = mState->snapshotSourceEvictions = mState->snapshotFullUploads = mState->snapshotDeltaUploads = 0;
 				mState->snapshotSourceReuses = mState->snapshotSourceCopies = mState->snapshotUpdateCalls = mState->snapshotUploadBytesSaved = 0;
-				Logging::Event(Logging::ECategory::Renderer, "sprite_snapshot_slot_summary", "revision=38 reused_slots=%llu avoided_copy_bytes=%llu", static_cast<unsigned long long>(mState->snapshotSlotReuses), static_cast<unsigned long long>(mState->snapshotSlotBytes));
+				Logging::Event(Logging::ECategory::Renderer, "sprite_snapshot_slot_summary", "revision=39 reused_slots=%llu avoided_copy_bytes=%llu", static_cast<unsigned long long>(mState->snapshotSlotReuses), static_cast<unsigned long long>(mState->snapshotSlotBytes));
 				mState->snapshotSlotReuses = mState->snapshotSlotBytes = 0;
 
 				Logging::Event(Logging::ECategory::Renderer, "sprite_matrix_schedule_summary", "scheduled_batches=%llu original_passes=%llu scheduled_passes=%llu peak_passes=%llu matrix_only_dispatches=%llu sparse_passes=%llu skipped_tiles=%llu", static_cast<unsigned long long>(mState->scheduledBatches), static_cast<unsigned long long>(mState->originalPassTotal), static_cast<unsigned long long>(mState->scheduledPassTotal), static_cast<unsigned long long>(mState->peakPasses), static_cast<unsigned long long>(mState->matrixDispatches), static_cast<unsigned long long>(mState->sparsePasses), static_cast<unsigned long long>(mState->skippedTiles));
 				mState->sparsePasses = mState->skippedTiles = 0;
 				mState->scheduledBatches = mState->originalPassTotal = mState->scheduledPassTotal = mState->peakPasses = 0;
-				Logging::Event(Logging::ECategory::Renderer, "sprite_span_summary", "revision=38 mixed_batches=%llu pixel_dispatches=%llu matrix_dispatches=%llu parallel_commands_in_mixed=%llu", static_cast<unsigned long long>(mState->mixedBatches), static_cast<unsigned long long>(mState->pixelDispatches), static_cast<unsigned long long>(mState->matrixDispatches), static_cast<unsigned long long>(mState->parallelCommands));
+				Logging::Event(Logging::ECategory::Renderer, "sprite_span_summary", "revision=39 mixed_batches=%llu pixel_dispatches=%llu matrix_dispatches=%llu parallel_commands_in_mixed=%llu", static_cast<unsigned long long>(mState->mixedBatches), static_cast<unsigned long long>(mState->pixelDispatches), static_cast<unsigned long long>(mState->matrixDispatches), static_cast<unsigned long long>(mState->parallelCommands));
 				mState->mixedBatches = mState->pixelDispatches = mState->matrixDispatches = mState->parallelCommands = 0;
-				Logging::Event(Logging::ECategory::Renderer, "sprite_build_buffer_summary", "revision=38 growth_batches=%llu trims=%llu retained_bytes=%zu", static_cast<unsigned long long>(mState->buildBufferGrows), static_cast<unsigned long long>(mState->buildBufferTrims), mState->build.RetainedBytes());
+				Logging::Event(Logging::ECategory::Renderer, "sprite_build_buffer_summary", "revision=39 growth_batches=%llu trims=%llu retained_bytes=%zu", static_cast<unsigned long long>(mState->buildBufferGrows), static_cast<unsigned long long>(mState->buildBufferTrims), mState->build.RetainedBytes());
 				mState->buildBufferGrows = mState->buildBufferTrims = 0;
 
 				for (auto& entry : mState->barrierSummaries)
 				{
 					if (entry.batches != 0)
-						Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_barrier_summary", "revision=38 reason=%s batches=%llu commands=%llu submit_ms=%llu", entry.reason, static_cast<unsigned long long>(entry.batches), static_cast<unsigned long long>(entry.commands), static_cast<unsigned long long>(entry.submitMilliseconds));
+						Logging::Event(Logging::ECategory::Renderer, "sprite_hardware_barrier_summary", "revision=39 reason=%s batches=%llu commands=%llu submit_ms=%llu", entry.reason, static_cast<unsigned long long>(entry.batches), static_cast<unsigned long long>(entry.commands), static_cast<unsigned long long>(entry.submitMilliseconds));
 
 					entry.batches = entry.commands = entry.submitMilliseconds = 0;
 				}
@@ -2883,7 +3128,7 @@ namespace NRemaster::Rendering
 				mState->hudBatches = mState->mixedViewHudBatches = mState->groupedHudCommands = 0;
 				mState->fills = mState->queueBreaks = mState->passEnds = mState->maxBatchCommands = 0;
 				mState->uploadBytes = mState->poolResets = mState->noopShadows = 0;
-				Logging::Event(Logging::ECategory::Renderer, "sprite_residency_summary", "revision=38 avoided_input_bytes=%llu", static_cast<unsigned long long>(mState->avoidedInputBytes));
+				Logging::Event(Logging::ECategory::Renderer, "sprite_residency_summary", "revision=39 avoided_input_bytes=%llu", static_cast<unsigned long long>(mState->avoidedInputBytes));
 				mState->avoidedInputBytes = 0;
 				mState->inputBufferGrows = mState->inputBufferUpdates = mState->inputUploadBytes = 0;
 				mState->noopMatrices = mState->matrixCommands = mState->columnBatches = mState->remaps = mState->drawAreaCommands = mState->darkenCommands = 0;
@@ -2946,7 +3191,7 @@ namespace NRemaster::Rendering
 		const char* reason = depth != 2 ? "depth" : palette == nullptr                                ? "palette"
 		                                        : !mState->bitmaps->ResolveDrawTarget(bitmap, target) ? "target"
 		                                                                                              : "image_or_submission";
-		Logging::Event(Logging::ECategory::Renderer, "sprite_shade_cpu", "revision=38 reason=%s id=%u type=%u depth=%d brightness=%u x=%d y=%d bob=%d,%d,%d,%d target=%dx%d active_target=%u same_root=%u", reason, id, BobManager_GetBobType(manager, id), depth, factor, x, y, bob.x, bob.y, bob.width, bob.height, bitmap->GetRectangle().width, bitmap->GetRectangle().height, bitmap == mState->bitmap, Root(bitmap) == mState->drawTarget.root);
+		Logging::Event(Logging::ECategory::Renderer, "sprite_shade_cpu", "revision=39 reason=%s id=%u type=%u depth=%d brightness=%u x=%d y=%d bob=%d,%d,%d,%d target=%dx%d active_target=%u same_root=%u", reason, id, BobManager_GetBobType(manager, id), depth, factor, x, y, bob.x, bob.y, bob.width, bob.height, bitmap->GetRectangle().width, bitmap->GetRectangle().height, bitmap == mState->bitmap, Root(bitmap) == mState->drawTarget.root);
 	}
 
 	static CSpriteRenderer* EffectRenderer()

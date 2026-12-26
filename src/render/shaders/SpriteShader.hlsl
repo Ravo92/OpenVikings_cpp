@@ -151,7 +151,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
         if (id.x >= (uint)dirty.z || id.y >= (uint)dirty.w) return;
         position = dirty.xy + int2(id.xy);
     }
-    uint tile = ((uint)position.y / 32 - tiles.y) * tiles.z + (uint)position.x / 32 - tiles.x;
+    uint tile = origin.w != 0 ? id.x / 32 : ((uint)position.y / 32 - tiles.y) * tiles.z + (uint)position.x / 32 - tiles.x;
     uint2 range = ranges[(uint)origin.z + tile];
     if (range.y == 0) return;
     uint result = target[position + origin.xy];
@@ -163,6 +163,40 @@ void CS(uint3 id : SV_DispatchThreadID) {
     }
     target[position + origin.xy] = result;
 }
+// A compact span fits one bit per command. Build a mask for the local
+// 16x16 tile without a second dispatch or a CPU-built tile list.
+groupshared uint tileMask;
+[numthreads(16, 16, 1)]
+void CSBinned(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex) {
+    int2 base = dirty.xy + int2(group.xy) * 16;
+    int2 position = base + int2(local.xy);
+    uint first = tiles.x;
+    uint count = tiles.y;
+    uint mask = 1u;
+    if (count > 1u) {
+        if (lane == 0) tileMask = 0;
+        GroupMemoryBarrierWithGroupSync();
+        if (lane < count) {
+            int4 rect = commands[first + lane].clipped;
+            if (all(rect.xy < base + 16) && all(rect.xy + rect.zw > base))
+                InterlockedOr(tileMask, 1u << lane);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        mask = tileMask;
+    }
+    if (!mask || any(position >= dirty.xy + dirty.zw)) return;
+    uint result = target[position + origin.xy];
+    // Atomic insertion order is irrelevant. Consume in original draw order.
+    while (mask != 0) {
+        DrawCommand command = commands[first + firstbitlow(mask)];
+        int2 relative = position - command.clipped.xy;
+        if (all(relative >= 0) && all(relative < command.clipped.zw))
+            result = compose(result, position, command);
+        mask &= mask - 1u;
+    }
+    target[position + origin.xy] = result;
+}
+
 // Windows 0049827D copies from the same column at a nonnegative byte offset.
 // A zero offset is an identity copy. Process rows in ascending order so each
 // read sees the value from before this command, even when the regions overlap.
@@ -183,6 +217,15 @@ void displace(int x, int first, int end, DrawCommand command) {
 void CSMatrix(uint3 id : SV_DispatchThreadID) {
     if (id.x >= (uint)dirty.z) return;
     int x = dirty.x + (int)id.x;
+    // Dense columns test the contiguous command span directly on the GPU.
+    [branch] if (tiles.z == 0) {
+        for (uint j = 0; j < tiles.y; ++j) {
+            DrawCommand command = commands[tiles.x + j];
+            if (x >= command.clipped.x && x < command.clipped.x + command.clipped.z)
+                displace(x, command.clipped.y, command.clipped.y + command.clipped.w, command);
+        }
+        return;
+    }
     uint column = (uint)x / 32 - tiles.x;
     uint2 range = ranges[(uint)origin.z + column];
     for (uint i = 0; i < range.y; ++i) {

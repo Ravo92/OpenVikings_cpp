@@ -17,6 +17,7 @@ namespace NRemaster::Rendering
 			std::uint64_t phaseStarted = 0, lastFrame = 0, frame = 0;
 			double millisecondsPerTick = 0;
 			bool focusEvent = false;
+			std::uint64_t projections = 0, landscapes = 0;
 		};
 
 		thread_local SFrameProfile gFrameProfile;
@@ -76,6 +77,12 @@ namespace NRemaster::Rendering
 		mActive = false;
 	}
 
+	void RecordFieldReuse(std::uint32_t projections, std::uint32_t landscapes) noexcept
+	{
+		gFrameProfile.projections += projections;
+		gFrameProfile.landscapes += landscapes;
+	}
+
 	void EnableFrameProfile(bool enabled) noexcept
 	{
 		using Tick = std::chrono::steady_clock::period;
@@ -90,6 +97,7 @@ namespace NRemaster::Rendering
 		auto& profile = gFrameProfile;
 		profile.lastFrame = 0;
 		profile.focusEvent = false;
+		profile.projections = profile.landscapes = 0;
 		profile.ticks = { };
 		profile.phaseStarted = profile.phase == EFramePhase::Count ? 0 : ReadClock();
 	}
@@ -124,11 +132,12 @@ namespace NRemaster::Rendering
 			};
 			const auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
 			const auto other = frameTicks > phaseTicks ? frameTicks - phaseTicks : 0;
-			Logging::Event(Logging::ECategory::Renderer, "frame_profile", "revision=38 frame=%llu size=%dx%d hardware_world=%u hardware_hud=%u video=%u verify=%u frame_ms=%.3f terrain_ms=%.3f terrain_inputs_ms=%.3f terrain_submit_ms=%.3f sprites_ms=%.3f readback_ms=%.3f readback_queue_ms=%.3f present_ms=%.3f game_logic_ms=%.3f gui_ms=%.3f world_setup_ms=%.3f static_update_ms=%.3f world_copy_ms=%.3f foreground_ms=%.3f downsample_ms=%.3f minimap_ms=%.3f frame_capture_ms=%.3f presentation_setup_ms=%.3f messages_ms=%.3f focus_ms=%.3f inactive_wait_ms=%.3f audio_ms=%.3f window_active=%u app_active=%u focus_event=%u other_ms=%.3f vsync=%u present=0x%08X", static_cast<unsigned long long>(++profile.frame), width, height, static_cast<unsigned>(hardwareWorld), static_cast<unsigned>(hardwareHud), static_cast<unsigned>(video), static_cast<unsigned>(verify), static_cast<double>(frameTicks) * profile.millisecondsPerTick, ms(EFramePhase::Terrain), ms(EFramePhase::TerrainInputs), ms(EFramePhase::TerrainSubmit), ms(EFramePhase::Sprites), ms(EFramePhase::Readback), ms(EFramePhase::ReadbackQueue), ms(EFramePhase::Present), ms(EFramePhase::GameLogic), ms(EFramePhase::Gui), ms(EFramePhase::WorldSetup), ms(EFramePhase::StaticUpdate), ms(EFramePhase::WorldCopy), ms(EFramePhase::Foreground), ms(EFramePhase::Downsample), ms(EFramePhase::Minimap), ms(EFramePhase::FrameCapture), ms(EFramePhase::PresentationSetup), ms(EFramePhase::Messages), ms(EFramePhase::Focus), ms(EFramePhase::InactiveWait), ms(EFramePhase::Audio), static_cast<unsigned>(app && app->IsWindowActive()), static_cast<unsigned>(app && app->IsApplicationActive()), static_cast<unsigned>(profile.focusEvent), static_cast<double>(other) * profile.millisecondsPerTick, static_cast<unsigned>(vsync), static_cast<unsigned>(presentStatus));
+			Logging::Event(Logging::ECategory::Renderer, "frame_profile", "revision=39 frame=%llu size=%dx%d hardware_world=%u hardware_hud=%u video=%u verify=%u frame_ms=%.3f terrain_ms=%.3f terrain_inputs_ms=%.3f terrain_submit_ms=%.3f sprites_ms=%.3f readback_ms=%.3f readback_queue_ms=%.3f present_ms=%.3f game_logic_ms=%.3f gui_ms=%.3f world_setup_ms=%.3f static_update_ms=%.3f world_copy_ms=%.3f foreground_ms=%.3f landscape_background_ms=%.3f landscape_foreground_ms=%.3f reused_projections=%llu reused_landscapes=%llu downsample_ms=%.3f minimap_ms=%.3f frame_capture_ms=%.3f presentation_setup_ms=%.3f messages_ms=%.3f focus_ms=%.3f inactive_wait_ms=%.3f audio_ms=%.3f window_active=%u app_active=%u focus_event=%u other_ms=%.3f vsync=%u present=0x%08X", static_cast<unsigned long long>(++profile.frame), width, height, static_cast<unsigned>(hardwareWorld), static_cast<unsigned>(hardwareHud), static_cast<unsigned>(video), static_cast<unsigned>(verify), static_cast<double>(frameTicks) * profile.millisecondsPerTick, ms(EFramePhase::Terrain), ms(EFramePhase::TerrainInputs), ms(EFramePhase::TerrainSubmit), ms(EFramePhase::Sprites), ms(EFramePhase::Readback), ms(EFramePhase::ReadbackQueue), ms(EFramePhase::Present), ms(EFramePhase::GameLogic), ms(EFramePhase::Gui), ms(EFramePhase::WorldSetup), ms(EFramePhase::StaticUpdate), ms(EFramePhase::WorldCopy), ms(EFramePhase::Foreground), ms(EFramePhase::LandscapeBackground), ms(EFramePhase::LandscapeForeground), static_cast<unsigned long long>(profile.projections), static_cast<unsigned long long>(profile.landscapes), ms(EFramePhase::Downsample), ms(EFramePhase::Minimap), ms(EFramePhase::FrameCapture), ms(EFramePhase::PresentationSetup), ms(EFramePhase::Messages), ms(EFramePhase::Focus), ms(EFramePhase::InactiveWait), ms(EFramePhase::Audio), static_cast<unsigned>(app && app->IsWindowActive()), static_cast<unsigned>(app && app->IsApplicationActive()), static_cast<unsigned>(profile.focusEvent), static_cast<double>(other) * profile.millisecondsPerTick, static_cast<unsigned>(vsync), static_cast<unsigned>(presentStatus));
 		}
 
 		profile.ticks = { };
 		profile.lastFrame = now;
 		profile.focusEvent = false;
+		profile.projections = profile.landscapes = 0;
 	}
 }
