@@ -1,8 +1,10 @@
 #include "GameMusic.h"
 #include "DSManager.h"
+#include "MainMenuGuiManager.h"
 #include "MasterControlProgram.h"
 #include "RendererFrameProfile.h"
 #include "X2DApplication.h"
+#include "XMMouseManager.h"
 
 #include <thread>
 #include <chrono>
@@ -102,6 +104,9 @@ namespace NMasterControlProgram
 	// Original function: FUN_0040241e
 	bool CMasterControlProgram::System_Update()
 	{
+		// The first menu update consumes input and clears the desktop flag before presentation.
+		const bool firstMenuFrame = mProgramState == TProgramState::MainMenu && NC2MainMenuGuiManager::CGuiManager::mStaticVars.desktopUpdateFlag != 0;
+
 		switch (mProgramState)
 		{
 			case TProgramState::TitleScreen:
@@ -135,6 +140,9 @@ namespace NMasterControlProgram
 
 		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
 		app->UpdateDisplay();
+
+		if (firstMenuFrame)
+			NXSysMouseManager::CMouseManager::sTheObjectPtr->DiscardMenuLoadingClicks();
 
 		DisplayResolution_CheckChangeRequest();
 		System_ProgramState_ExecuteWantedChange();

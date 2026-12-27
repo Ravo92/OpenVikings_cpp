@@ -10,6 +10,20 @@
 
 namespace NXSysMouseManager
 {
+	namespace
+	{
+		// Remaster input state belongs to the singleton, outside the original mouse layout.
+		struct SMenuLoadingClicks
+		{
+			std::optional<std::uint32_t> discardThrough;
+			bool ignoreLeftRelease;
+			bool ignoreMiddleRelease;
+			bool ignoreRightRelease;
+		};
+
+		SMenuLoadingClicks menuLoadingClicks{ };
+	}
+
 	NXBasics::SRectangle CMouseManager::GetCaptureBounds(const NXSys2DApp::CDisplay& display) const
 	{
 		if (!mMouseAreaEnabled && !display.IsFullscreen())
@@ -58,6 +72,7 @@ namespace NXSysMouseManager
 		static_assert(offsetof(CMouseManager, mPositionCallback) == (sizeof(void*) == 8 ? 0x50 : 0x4C));
 		static_assert(offsetof(CMouseManager, mHideSystemMouseCursorWhenFullscreen) == (sizeof(void*) == 8 ? 0x58 : 0x50));
 		sTheObjectPtr = this;
+		menuLoadingClicks = { };
 		sPendingButtonTime.reset();
 		sInputMessageTime = 0;
 		InitializeInput();
@@ -126,19 +141,40 @@ namespace NXSysMouseManager
 		l_SetState_Total(mLeftButton, mMiddleButton, mRightButton, mMouseX, mMouseY, 0, 0, wheelDelta);
 	}
 
+	void CMouseManager::DiscardMenuLoadingClicks()
+	{
+		// Both message pumps can still have multiple button transitions queued at first presentation.
+		menuLoadingClicks = { NRemaster::Platform::Milliseconds(), mLeftButton, mMiddleButton, mRightButton };
+		mPreviousLeftButtonClickTime = 0;
+		sPendingButtonTime.reset();
+	}
+
 	// Original function: FUN_00479711
 	void CMouseManager::l_SetState_Total(bool leftButton, bool middleButton, bool rightButton, int mouseX, int mouseY, int deltaX, int deltaY, int wheelDelta, std::optional<std::uint32_t> buttonTime)
 	{
-		if (buttonTime)
+		bool discard = false;
+
+		// Win32 also supplies a timestamp on mouse moves. Only a button transition ends the filter.
+
+		if (menuLoadingClicks.discardThrough && buttonTime && (leftButton != mLeftButton || middleButton != mMiddleButton || rightButton != mRightButton))
+		{
+			// Compare queued event times across the 32-bit tick rollover.
+			discard = *menuLoadingClicks.discardThrough - *buttonTime < 0x80000000u;
+
+			if (!discard)
+				menuLoadingClicks.discardThrough.reset();
+		}
+
+		if (buttonTime && !discard)
 			sPendingButtonTime = buttonTime;
 
 		mAccumulatedDeltaX += deltaX;
 		mAccumulatedDeltaY += deltaY;
 		mAccumulatedWheelDelta += wheelDelta;
 
-		const bool newLeftButtonPress = leftButton && !mLeftButton;
+		const bool newLeftButtonPress = leftButton && !mLeftButton && !discard;
 
-		const auto updateButton = [this](bool down, bool& held, bool& pressed, bool& released)
+		const auto updateButton = [this, discard](bool down, bool& held, bool& pressed, bool& released, bool& ignoreRelease)
 		{
 			if (held == down)
 			{
@@ -147,6 +183,16 @@ namespace NXSysMouseManager
 			}
 
 			held = down;
+
+			// Keep polling in sync and consume the matching release even if it arrives after loading.
+
+			if (discard || ignoreRelease)
+			{
+				ignoreRelease = down;
+
+				return;
+			}
+
 			// A press and release can both arrive before the next desktop update.
 
 			if (down)
@@ -161,9 +207,9 @@ namespace NXSysMouseManager
 			mStateChanged = true;
 			mLastStateChangeTime = NRemaster::Platform::Milliseconds();
 		};
-		updateButton(leftButton, mLeftButton, mLeftButtonPressed, mLeftButtonReleased);
-		updateButton(middleButton, mMiddleButton, mMiddleButtonPressed, mMiddleButtonReleased);
-		updateButton(rightButton, mRightButton, mRightButtonPressed, mRightButtonReleased);
+		updateButton(leftButton, mLeftButton, mLeftButtonPressed, mLeftButtonReleased, menuLoadingClicks.ignoreLeftRelease);
+		updateButton(middleButton, mMiddleButton, mMiddleButtonPressed, mMiddleButtonReleased, menuLoadingClicks.ignoreMiddleRelease);
+		updateButton(rightButton, mRightButton, mRightButtonPressed, mRightButtonReleased, menuLoadingClicks.ignoreRightRelease);
 
 		if (IsPositionOverridden())
 		{

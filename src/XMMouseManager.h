@@ -95,6 +95,8 @@ namespace NXSysMouseManager
 		// Original function: FUN_00479880
 		void GetNewMouseMessage(SMouseMessage& mouseMessage);
 
+		void DiscardMenuLoadingClicks();
+
 		// Original function: FUN_00479923
 		void SetHideSystemMouseCursorWhenFullscreenState(bool hideSystemMouseCursor);
 
