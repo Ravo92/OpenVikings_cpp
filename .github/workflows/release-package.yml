@@ -19,10 +19,12 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $buildIndex = [long]$env:GITHUB_RUN_NUMBER - 1
-          $build = [long][math]::Floor($buildIndex / 1000)
+          # Runs 1 through 5 belong to the 1.0.0 series. Run 6 starts 1.5.1.0.
+          $firstRun = 6
+          $buildIndex = [long]$env:GITHUB_RUN_NUMBER - $firstRun
+          $build = 1 + [long][math]::Floor($buildIndex / 1000)
           $revision = $buildIndex % 1000
-          "number=1.0.$build.$revision" >> $env:GITHUB_OUTPUT
+          "number=1.5.$build.$revision" >> $env:GITHUB_OUTPUT
 
   package:
     name: 8th Wonder of the World (${{ matrix.architecture }})
