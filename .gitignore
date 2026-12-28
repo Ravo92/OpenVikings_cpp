@@ -75,10 +75,11 @@ __pycache__/
 *.pyc
 Agents.md
 
-# Keep internal documentation local; publish only the root README and changelog.
+# Keep internal documentation local; publish the player and advanced guides and the changelog.
 /docs/
 /*.md
 !/Readme.md
+!/Readme-Advanced.md
 !/CHANGELOG.md
 
 # vcpkg
