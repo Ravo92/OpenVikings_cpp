@@ -232,7 +232,7 @@ namespace NXSys2DApp
 		{
 			profilePresent = false;
 			ResetMarkers();
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "present_probe_unavailable", "revision=46 HRESULT=0x%08X", static_cast<unsigned>(status));
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "present_probe_unavailable", "revision=47 HRESULT=0x%08X", static_cast<unsigned>(status));
 		}
 
 		// Count earlier frames only. The current frame has its own ready flags.
@@ -441,7 +441,7 @@ namespace NXSys2DApp
 
 		const bool profileFrames = properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0;
 		NRemaster::Rendering::EnableFrameProfile(profileFrames);
-		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=46 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=47 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
 
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);

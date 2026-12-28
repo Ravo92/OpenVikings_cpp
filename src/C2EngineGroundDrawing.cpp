@@ -295,7 +295,7 @@ namespace NC2E2
 		const I h0 = mapMacro != nullptr ? Read<std::uint8_t>(mapMacro, NC2Layout::MapMacroPointOffset::Height) : 0;
 		const I h1 = Ground_GetMacroHeight(east, y);
 		const bool natural = pass.layer == EGroundLayer::Base;
-		const bool masked = pass.layer == EGroundLayer::Lighting || pass.layer == EGroundLayer::Overlays;
+		const bool masked = pass.layer == EGroundLayer::Lighting || pass.layer == EGroundLayer::Overlays || pass.layer == EGroundLayer::OverlayPatch;
 		U lights[4]{ };
 		const auto brightness = [&](U column, U row, unsigned index)
 		{
@@ -330,6 +330,15 @@ namespace NC2E2
 		const I bottomY = (std::max)({ origin.y, eastCorner.y, lowerLeft.y, lowerRight.y });
 
 		if (eastCorner.x < 0 || bottomY < 0 || lowerLeft.x >= bitmap->GetRectangle().width || top >= bitmap->GetRectangle().height)
+			return false;
+
+		if (natural)
+			pass.quadHeight = (std::max)(pass.quadHeight, bottomY - top);
+
+		// The patch includes a guard to preserve the original interpolation
+		// origin. Only triangles touching the published interior can affect it.
+
+		if (pass.layer == EGroundLayer::OverlayPatch && (eastCorner.x <= pass.patch.x || bottomY <= pass.patch.y))
 			return false;
 
 		const bool overlay = (Read<std::uint8_t>(macro, NC2Layout::EngineMapMacroPointOffset::Flags) & 3u) != 0;
@@ -494,8 +503,8 @@ namespace NC2E2
 	{
 		const NRemaster::Rendering::CFramePhaseScope profile(NRemaster::Rendering::EFramePhase::Terrain);
 		// Submit terrain in order before the following landscape draws.
-		static constexpr const char* layers[]{ "original", "base", "lighting", "overlays", "edge" };
-		[[maybe_unused]] const auto terrainPass = NRemaster::Rendering::BeginTerrainPass(bitmap, layers[static_cast<unsigned>(pass.layer)]);
+		static constexpr const char* layers[]{ "original", "base", "lighting", "overlays", "edge", "overlay_patch" };
+		[[maybe_unused]] const auto terrainPass = NRemaster::Rendering::BeginTerrainPass(bitmap, pass.profileLayer ? pass.profileLayer : layers[static_cast<unsigned>(pass.layer)]);
 		std::int16_t point[2]{ };
 
 		for (I row = 0; row < rectangle[3]; ++row)

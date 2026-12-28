@@ -154,6 +154,7 @@ namespace NMasterControlProgram
 
 		NC2Logic::GameIO_Cleanmap_Load(mapRoot, true, true, false);
 		NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr->EngineWorldDisplayGuiElement_CenterDisplay();
+		PrepareLoadedTerrain(mProgramState == TProgramState::MainMenuStartUp ? "menu_load" : "menu_rotation");
 		mMainMenuLastMapChangeTick = NRemaster::Platform::Milliseconds();
 	}
 }

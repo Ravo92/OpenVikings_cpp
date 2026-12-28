@@ -585,7 +585,7 @@ namespace NC2E2
 		if (verify)
 		{
 			if (projectionMismatches || landscapeMismatches)
-				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "landscape_cache_mismatch", "revision=46 projections=%u landscapes=%u", projectionMismatches, landscapeMismatches);
+				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "landscape_cache_mismatch", "revision=47 projections=%u landscapes=%u", projectionMismatches, landscapeMismatches);
 		}
 		else if (fields != nullptr)
 		{

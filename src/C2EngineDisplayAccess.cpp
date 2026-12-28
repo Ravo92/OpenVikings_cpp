@@ -116,7 +116,7 @@ namespace NC2E2
 		const auto frame = NRemaster::Rendering::CurrentProfileFrame();
 
 		if (frame)
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_invalidation", "revision=46 frame=%llu display=%p source=%s sequence=%u local=%u map_x=%d map_y=%d map_w=%d map_h=%d", frame, display, reason, change.count, static_cast<unsigned>(local), rectangle ? rectangle[0] : 0, rectangle ? rectangle[1] : 0, rectangle ? rectangle[2] : 0, rectangle ? rectangle[3] : 0);
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_invalidation", "revision=47 frame=%llu display=%p source=%s sequence=%u local=%u map_x=%d map_y=%d map_w=%d map_h=%d", frame, display, reason, change.count, static_cast<unsigned>(local), rectangle ? rectangle[0] : 0, rectangle ? rectangle[1] : 0, rectangle ? rectangle[2] : 0, rectangle ? rectangle[3] : 0);
 	}
 
 	// Original function: FUN_0047c6fb; thirty packed map points at stride 0x48.
@@ -1419,7 +1419,7 @@ namespace NC2E2
 		Display_InvalidateStatic(display, "scroll_buffer");
 
 		if (gCachedScrollDisplay == display)
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=46 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=47 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
 	}
 
 	// Original function: FUN_0048150e
@@ -1805,6 +1805,37 @@ namespace NC2E2
 		return nullptr;
 	}
 
+	// The loading screen still owns presentation here. Only prepare the main
+	// display, never the temporary displays created by preview windows.
+	bool Display_PreloadGroundCaches(const char* stage)
+	{
+		bool prepared = false;
+
+		if (!EngineMap_GetConstMapMacroPointPtr(0, 0) || !EngineMap_GetConstMapMicroPointPtr(0, 0))
+			return false;
+
+		for (const auto& entry : gStaticChanges)
+		{
+			void* display = entry.first;
+
+			if (!Display_ReadField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::ActiveDisplayFlag) || Display_GroundCacheRestriction(display))
+				continue;
+
+			auto* shader = Display_ReadField<NToolGouraudShader::CGouraudShader*>(display, NC2Layout::EngineDisplayOffset::GouraudShader);
+
+			if (!shader)
+				continue;
+
+			// Loading must not leave the shared shader pointing at a cached image.
+			const auto saved = *shader;
+			*reinterpret_cast<std::uint8_t*>(&shader->flags) = 0;
+			prepared |= Display_PreloadGroundPages(display, stage);
+			*shader = saved;
+		}
+
+		return prepared;
+	}
+
 	bool Display_DrawCachedGround(void* display, int worldX, int worldY, NXBasics::CBitmap* bitmap)
 	{
 		const auto entry = gStaticChanges.find(display);
@@ -1911,7 +1942,7 @@ namespace NC2E2
 
 		const auto width = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth);
 		const auto height = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight);
-		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_update_profile", "revision=46 frame=%llu display=%p kind=%s reason=%s source=%s changes=%u map_x=%d map_y=%d map_w=%d map_h=%d world_x=%d world_y=%d bitmap_x=%u bitmap_y=%u width=%u height=%u pixels=%llu buffer_pixels=%llu", frame, display, kind, reason, change.reason, change.count, change.left, change.top, change.right - change.left, change.bottom - change.top, NXBasics::Runtime_TimeSigned32(region.worldX), NXBasics::Runtime_TimeSigned32(region.worldY), region.bitmapX, region.bitmapY, region.width, region.height, static_cast<unsigned long long>(region.width) * region.height, static_cast<unsigned long long>(width) * height);
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_update_profile", "revision=47 frame=%llu display=%p kind=%s reason=%s source=%s changes=%u map_x=%d map_y=%d map_w=%d map_h=%d world_x=%d world_y=%d bitmap_x=%u bitmap_y=%u width=%u height=%u pixels=%llu buffer_pixels=%llu", frame, display, kind, reason, change.reason, change.count, change.left, change.top, change.right - change.left, change.bottom - change.top, NXBasics::Runtime_TimeSigned32(region.worldX), NXBasics::Runtime_TimeSigned32(region.worldY), region.bitmapX, region.bitmapY, region.width, region.height, static_cast<unsigned long long>(region.width) * region.height, static_cast<unsigned long long>(width) * height);
 	}
 
 	struct SRegionMismatch
@@ -1945,7 +1976,7 @@ namespace NC2E2
 		void Log(const char* area, std::uint64_t comparison) const
 		{
 			if (pixels)
-				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_difference", "revision=46 frame=%llu comparison=%llu area=%s pixels=%llu rgb_pixels=%llu first_x=%d first_y=%d actual=0x%08X expected=0x%08X bounds_x=%d bounds_y=%d bounds_w=%d bounds_h=%d", NRemaster::Rendering::CurrentProfileFrame(), comparison, area, pixels, rgb, firstX, firstY, actual, expected, bounds.x, bounds.y, bounds.width, bounds.height);
+				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_difference", "revision=47 frame=%llu comparison=%llu area=%s pixels=%llu rgb_pixels=%llu first_x=%d first_y=%d actual=0x%08X expected=0x%08X bounds_x=%d bounds_y=%d bounds_w=%d bounds_h=%d", NRemaster::Rendering::CurrentProfileFrame(), comparison, area, pixels, rgb, firstX, firstY, actual, expected, bounds.x, bounds.y, bounds.width, bounds.height);
 		}
 	};
 
@@ -1968,7 +1999,7 @@ namespace NC2E2
 
 		if (!drawing || drawing == bitmap || drawing->GetDepth() != 2 || drawing->GetBytesPerPixel() != 4 || !(drawing->GetRectangle() == bitmap->GetRectangle()))
 		{
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_compare_unavailable", "revision=46 source=%s reason=drawing_view", change.reason);
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_compare_unavailable", "revision=47 source=%s reason=drawing_view", change.reason);
 
 			return;
 		}
@@ -2024,7 +2055,7 @@ namespace NC2E2
 			}
 		}
 
-		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_compare", "revision=46 frame=%llu comparison=%llu source=%s width=%u height=%u world_x=%d world_y=%d dirty_x=%u dirty_y=%u dirty_w=%u dirty_h=%u reused_pixels=%llu mismatched_pixels=%llu inside=%llu outside=%llu reused_mismatches=%llu first_x=%d first_y=%d", NRemaster::Rendering::CurrentProfileFrame(), comparison, change.reason, width, height, NXBasics::Runtime_TimeSigned32(pixelX), NXBasics::Runtime_TimeSigned32(pixelY), region.bitmapX, region.bitmapY, region.width, region.height, reusedPixels, inside.pixels + outside.pixels, inside.pixels, outside.pixels, retained.pixels, firstX, firstY);
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_compare", "revision=47 frame=%llu comparison=%llu source=%s width=%u height=%u world_x=%d world_y=%d dirty_x=%u dirty_y=%u dirty_w=%u dirty_h=%u reused_pixels=%llu mismatched_pixels=%llu inside=%llu outside=%llu reused_mismatches=%llu first_x=%d first_y=%d", NRemaster::Rendering::CurrentProfileFrame(), comparison, change.reason, width, height, NXBasics::Runtime_TimeSigned32(pixelX), NXBasics::Runtime_TimeSigned32(pixelY), region.bitmapX, region.bitmapY, region.width, region.height, reusedPixels, inside.pixels + outside.pixels, inside.pixels, outside.pixels, retained.pixels, firstX, firstY);
 		inside.Log("inside", comparison);
 		outside.Log("outside", comparison);
 		retained.Log("reused", comparison);

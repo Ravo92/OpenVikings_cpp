@@ -60,6 +60,7 @@ namespace NMasterControlProgram
 		}
 
 		GameEngine_StartUpGame();
+		PrepareLoadedTerrain("game_load");
 		ProgressBar_Exit();
 
 		mProgramState = TProgramState::Game;
