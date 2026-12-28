@@ -28,6 +28,8 @@
 *.dll
 *.so.*
 
+# Local Steamworks redistributables
+/Steamworks/
 
 # Fortran module files
 *.mod

@@ -127,6 +127,18 @@ Parallel C++ compilation (`/MP`) is enabled for all configurations, so source fi
 
 The project uses **C++17**. Install the Visual C++ runtime matching the architecture and configuration of your executable. Debug executables additionally need the MSVC Debug runtime installed with Visual Studio.
 
+### Optional Steamworks support for 8th Wonder
+
+The Windows launcher can use Valve's [Steamworks SDK](https://partner.steamgames.com/doc/sdk) redistributable for an owned copy of **Cultures - 8th Wonder of the World** (App ID 351870). The SDK is optional. No Valve files are included.
+
+1. Create a local `Steamworks` folder next to `OpenVikings.slnx`. Place `steam_api64.dll` (x64) or `steam_api.dll` (Win32) there. You can keep both files in the same folder. Use a runtime with `SteamAPI_InitFlat` and SteamUtils v010 or v011. Git ignores this folder. Each EightWonders build copies the matching DLL beside the executable.
+2. Keep a backup of the original executable. For a Steam launch, put the remaster `Game.exe` and the matching DLL in the installed game directory. Start the game from Steam. Double-clicking the installed `Game.exe` without arguments also requests a Steam launch. The request is limited to the standard `steamapps/common/Cultures 8th Wonder` installation with its app manifest.
+3. For diagnostics, add `-log:renderer` in Steam's launch options. Look for `steam_start` and `steam_overlay` in the latest file under `logs/Renderer`. A ready session identifies the app. Overlay availability may change a few seconds later. The separate `frame_profile_status` overlay field refers to the game's own graphics display.
+
+If the matching local DLL is absent, the build uses `STEAMWORKS_SDK` when set. Point it to the SDK folder containing `redistributable_bin` before opening Visual Studio. With neither source configured, the build skips the copy.
+
+Use `-nosteam` to skip this integration. Missing or incompatible DLLs and failed initialization leave the standalone game available. Starting from a debugger, a separate build directory or with arguments never redirects to the installed executable. For local SDK debugging only, Valve supports a `steam_appid.txt` file containing just `351870` in the working directory. Remove it before using the normal Steam launch path. Never distribute it.
+
 ### Windows regression tests
 
 From a Visual Studio Developer Command Prompt, run the tests from the repository root. They build against the same engine as the launchers. The display test opens a small Direct3D 11 window. The tests generate their own inputs and require no game installation.

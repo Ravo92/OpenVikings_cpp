@@ -1,5 +1,12 @@
 # OpenVikings Remaster Changelog
 
+## 2026-12-28 · 03:22 CET
+
+The Windows version of 8th Wonder can now connect to Steam when the optional Steamworks runtime is installed.
+
+- Launch from your Steam library or double-click the installed game to request Steam status and overlay support.
+- Start with `-nosteam` to play without the integration. See the [setup guide](Readme-Advanced.md#optional-steamworks-support-for-8th-wonder).
+
 ## 2026-12-23 · 13:36 CET
 
 You can now switch VSync on or off under **Options > Graphics** while playing.

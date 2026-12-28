@@ -59,4 +59,16 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="Exists('$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets') and '$(_ZVcpkgCurrentInstalledDir)'==''" />
+  <PropertyGroup>
+    <SteamRuntime Condition="'$(Platform)'=='Win32'">$(MSBuildProjectDirectory)\Steamworks\steam_api.dll</SteamRuntime>
+    <SteamRuntime Condition="'$(Platform)'=='x64'">$(MSBuildProjectDirectory)\Steamworks\steam_api64.dll</SteamRuntime>
+  </PropertyGroup>
+  <Target Name="CopySteamworksRuntime" AfterTargets="Build" Condition="Exists('$(SteamRuntime)') or '$(STEAMWORKS_SDK)'!=''">
+    <PropertyGroup Condition="!Exists('$(SteamRuntime)')">
+      <SteamRuntime Condition="'$(Platform)'=='Win32'">$(STEAMWORKS_SDK)\redistributable_bin\steam_api.dll</SteamRuntime>
+      <SteamRuntime Condition="'$(Platform)'=='x64'">$(STEAMWORKS_SDK)\redistributable_bin\win64\steam_api64.dll</SteamRuntime>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(SteamRuntime)')" Text="Cannot find $(SteamRuntime). Set STEAMWORKS_SDK to the SDK root containing redistributable_bin or unset it for a standalone build." />
+    <Copy SourceFiles="$(SteamRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

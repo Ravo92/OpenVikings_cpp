@@ -35,12 +35,15 @@ namespace
 	};
 }
 
-int NRemaster::RunGame(EGameVariant variant, HINSTANCE instance, HINSTANCE previousInstance, LPSTR commandLine, int showCommand)
+int NRemaster::RunGame(EGameVariant variant, HINSTANCE instance, HINSTANCE previousInstance, LPSTR commandLine, int showCommand, IGameServices* services)
 {
 	int helperExitCode = 0;
 
 	if (CrashDumps::RunHelperIfRequested(commandLine, helperExitCode))
 		return helperExitCode;
+
+	if (services && services->RequestRelaunch())
+		return 0;
 
 	CrashDumps::Initialize();
 
@@ -63,7 +66,7 @@ int NRemaster::RunGame(EGameVariant variant, HINSTANCE instance, HINSTANCE previ
 	control.commandLine = commandLine;
 	control.showCommand = showCommand;
 	control.fullscreen = true;
-	RunGame(control);
+	RunGame(control, services);
 
 	return 0;
 }

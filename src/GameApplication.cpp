@@ -47,9 +47,13 @@ void NRemaster::InitializeGame(EGameVariant variant)
 }
 
 // Original function: FUN_00403487. The last log producers stop during game destruction.
-bool NRemaster::RunGame(const NXSys2DApp::SApplicationControl& control)
+bool NRemaster::RunGame(const NXSys2DApp::SApplicationControl& control, IGameServices* services)
 {
 	const LoggingLifetime logging(control.commandLine);
+
+	if (services)
+		services->Initialize();
+
 	auto* storage = NXBasics::Runtime_AllocateWithNewHandler(sizeof(Game));
 
 	if (!storage)
@@ -62,6 +66,9 @@ bool NRemaster::RunGame(const NXSys2DApp::SApplicationControl& control)
 
 	while (NXSys2DApp::CApplication::sTheObjectPtr->DoMessages())
 	{
+		if (services)
+			services->RunCallbacks();
+
 		if (game->System_Update())
 			break;
 	}
