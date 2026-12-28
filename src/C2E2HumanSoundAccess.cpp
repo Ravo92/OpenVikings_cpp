@@ -77,7 +77,7 @@ namespace NC2E2
 
 				std::int16_t rectangle[4];
 				NC2Logic::MapMigRectangle_Construct(rectangle, static_cast<std::int16_t>(Read<std::uint16_t>(&root, NC2Layout::MapCoordinatePairOffset::X) - 20u), static_cast<std::int16_t>(Read<std::uint16_t>(&root, NC2Layout::MapCoordinatePairOffset::Y) - 20u), 40, 40);
-				C2DEngineDisplayManager::sTheObjectPtr->InformThatStaticMapChanged(rectangle, NXBasics::IntegerRange::UInt32Maximum);
+				C2DEngineDisplayManager::sTheObjectPtr->InformThatStaticMapChanged(rectangle, NXBasics::IntegerRange::UInt32Maximum, "house_walk_area");
 				return true;
 			}
 			case SwitchIds::CallbackType::ResetHouseDynamicGraphics:

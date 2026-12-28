@@ -414,11 +414,7 @@ namespace NC2InGameGuiInputManager
 			auto* world = Read<void*>(NInGameGuiManager::CInGameGuiManager::sTheObjectPtr, NC2Layout::InGameGuiManagerOffset::WorldDisplayElement);
 			auto* display = Read<void*>(world, NC2Layout::WorldGuiElementOffset::Display);
 
-			if (Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::HighlightingEnabled) != static_cast<std::uint8_t>(enabled))
-			{
-				Write<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::HighlightingEnabled, enabled);
-				Write<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
-			}
+			NC2E2::DE_Highlighting_SetState(display, enabled);
 		}
 	}
 

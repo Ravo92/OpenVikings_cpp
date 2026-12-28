@@ -22,6 +22,7 @@
 #include "C2StaticActorTypeDataAccess.h"
 #include "C2UserMessageAccess.h"
 #include "C2VehicleAccess.h"
+#include "RendererFrameProfile.h"
 #include "XNumericConstants.h"
 
 namespace NC2Logic
@@ -527,7 +528,10 @@ namespace NC2Logic
 		Write(human, NC2Layout::HumanOffset::MapPositionReachedCount, Read<std::uint32_t>(human, NC2Layout::HumanOffset::MapPositionReachedCount) + 1u);
 		const void* position = Human_GetMapPositionRef(human);
 		const void* micro = GameMap_GetConstMapMicroPointPtr(position);
-		GameMap_Exploration_DoExplore(Read<std::uint32_t>(human, NC2Layout::HumanOffset::PlayerId), position, Read<std::uint32_t>(human, NC2Layout::HumanOffset::ExplorationRadius));
+		{
+			NRemaster::Rendering::CHumanAiScope exploration(NRemaster::Rendering::EHumanAiPhase::Exploration, human);
+			GameMap_Exploration_DoExplore(Read<std::uint32_t>(human, NC2Layout::HumanOffset::PlayerId), position, Read<std::uint32_t>(human, NC2Layout::HumanOffset::ExplorationRadius));
+		}
 
 		if (Human_HasEquippedShoes(human))
 			CCallbackManager::sTheObjectPtr->ExecuteCallback(0x24, true, MapMigPoint_GetLong(position), 5, 100);
@@ -553,7 +557,10 @@ namespace NC2Logic
 		}
 
 		if (Human_IsJobScout(human))
+		{
+			NRemaster::Rendering::CHumanAiScope animals(NRemaster::Rendering::EHumanAiPhase::AnimalClaim, human);
 			Map_AnimalTool_ChangePlayerId(Read<std::uint32_t>(human, NC2Layout::HumanOffset::PlayerId), Read<std::uint32_t>(position, NC2Layout::MapCoordinatePairOffset::Coordinates), 3);
+		}
 
 		auto resistance = (Read<std::uint8_t>(micro, NC2Layout::MapMicroPointOffset::WalkingFlags) >> 3) & 15u;
 		Human_WalkSpeed_Update(human, resistance);

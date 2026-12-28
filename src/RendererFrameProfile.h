@@ -71,6 +71,8 @@ namespace NRemaster::Rendering
 	{
 		Conditions,
 		Movement,
+		Exploration,
+		AnimalClaim,
 		Perform,
 		Machine,
 		Start,
@@ -102,6 +104,7 @@ namespace NRemaster::Rendering
 		int previousBefore = -1, previousAfter = -1;
 		int currentBefore = -1, currentAfter = -1;
 		std::uint64_t marker = 0;
+		std::uint64_t oldestFrameBefore = 0, oldestFrameAfter = 0;
 		int pendingBefore = -1, pendingAfter = -1;
 		double oldestBefore = -1, oldestAfter = -1;
 		std::int64_t presentId = -1, displayedBefore = -1, displayedAfter = -1;
@@ -110,6 +113,7 @@ namespace NRemaster::Rendering
 
 	void RecordFieldReuse(std::uint32_t projections, std::uint32_t landscapes, std::uint32_t computed, std::uint32_t skipped) noexcept;
 	void EnableFrameProfile(bool enabled) noexcept;
+	std::uint64_t CurrentProfileFrame() noexcept;
 	void ResetFrameProfile() noexcept;
 	void LogFrameProfile(int width, int height, bool hardwareWorld, bool hardwareHud, bool video, bool verify, bool vsync, std::uint32_t presentStatus, const SPresentProfile& present) noexcept;
 }

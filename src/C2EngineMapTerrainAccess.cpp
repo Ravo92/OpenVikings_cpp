@@ -1,6 +1,7 @@
 #include "ApplicationGlobals.h"
 #include "C2CallbackManager.h"
 #include "C2EngineDisplayAccess.h"
+#include "C2EngineGroundCache.h"
 #include "C2EngineDisplayManager.h"
 #include "C2EngineMapTerrainAccess.h"
 #include "C2EngineTerrainData.h"
@@ -700,6 +701,7 @@ namespace NC2E2
 			Write<std::uint8_t>(entry, NC2Layout::EngineMapMicroPointOffset::Flags, Read<std::uint8_t>(entry, NC2Layout::EngineMapMicroPointOffset::Flags) | ((NC2Logic::Logic_EntryPoint_Random_GetNumber() & 1u) != 0 ? 4u : 8u));
 
 		EngineMap_l_OverlayPattern_RecalculateMacroGridData(micro);
+		Display_InvalidateGroundPoint(static_cast<const std::int16_t*>(micro), true);
 	}
 
 	// Original function: FUN_00482dc0; clearing a house area consumes no random value.
@@ -712,6 +714,7 @@ namespace NC2E2
 			Write<std::uint8_t>(entry, NC2Layout::EngineMapMicroPointOffset::Flags, Read<std::uint8_t>(entry, NC2Layout::EngineMapMicroPointOffset::Flags) | ((NC2Logic::Logic_EntryPoint_Random_GetNumber() & 1u) != 0 ? 0x10u : 0x20u));
 
 		EngineMap_l_OverlayPattern_RecalculateMacroGridData(micro);
+		Display_InvalidateGroundPoint(static_cast<const std::int16_t*>(micro), true);
 	}
 
 	// Original function: FUN_00482df6.
@@ -770,6 +773,10 @@ namespace NC2E2
 		{
 			Point point;
 			NC2Logic::MapMigPoint_AssignLong(point, parameter2);
+
+			if (parameter1 == 11 || parameter1 == 13 || parameter1 == 0x33 || parameter1 == 0x34 || parameter1 == 0x35)
+				Display_InvalidateGroundPoint(point, false);
+
 			// Windows 0047EB3D..0047EB41 invalidates the cached image for static landscapes.
 
 			if (parameter1 == 0x33 || parameter1 == 13 || parameter1 == 12 || (parameter1 == 0x32 && parameter3 != 0) || parameter1 == 0x34 || parameter1 == 0x35)
@@ -803,7 +810,7 @@ namespace NC2E2
 			rectangle[2] = static_cast<std::int16_t>(parameter3);
 			rectangle[3] = static_cast<std::int16_t>(parameter3 >> 16);
 			NC2Logic::MapMigRectangle_CutInsideMap(rectangle);
-			C2DEngineDisplayManager::sTheObjectPtr->InformThatStaticMapChanged(rectangle, parameter1);
+			C2DEngineDisplayManager::sTheObjectPtr->InformThatStaticMapChanged(rectangle, parameter1, "player_region");
 		}
 
 		return true;

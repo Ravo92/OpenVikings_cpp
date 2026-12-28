@@ -215,6 +215,7 @@ namespace NXSys2DApp
 			Microsoft::WRL::ComPtr<ID3D11Query> query;
 			std::chrono::steady_clock::time_point submitted;
 			std::uint64_t serial = 0;
+			std::uint64_t frame = 0;
 		};
 
 		std::vector<SMarker> markers;
@@ -231,12 +232,12 @@ namespace NXSys2DApp
 		{
 			profilePresent = false;
 			ResetMarkers();
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "present_probe_unavailable", "revision=42 HRESULT=0x%08X", static_cast<unsigned>(status));
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "present_probe_unavailable", "revision=46 HRESULT=0x%08X", static_cast<unsigned>(status));
 		}
 
 		// Count earlier frames only. The current frame has its own ready flags.
 		// Keep every outstanding marker until completion, even across a long Present.
-		void PollMarkers(int& previous, int& current, int& pending, double& oldest)
+		void PollMarkers(int& previous, int& current, int& pending, double& oldest, std::uint64_t& oldestFrame)
 		{
 			const auto now = std::chrono::steady_clock::now();
 			previous = markerSerial > 1 ? 1 : -1;
@@ -255,6 +256,7 @@ namespace NXSys2DApp
 				{
 					previous = current = pending = -1;
 					oldest = -1;
+					oldestFrame = 0;
 					DisableMarkers(result);
 
 					return;
@@ -276,7 +278,13 @@ namespace NXSys2DApp
 					previous = 0;
 
 				++pending;
-				oldest = (std::max)(oldest, std::chrono::duration<double, std::milli>(now - marker.submitted).count());
+				const auto age = std::chrono::duration<double, std::milli>(now - marker.submitted).count();
+
+				if (age > oldest)
+				{
+					oldest = age;
+					oldestFrame = marker.frame;
+				}
 			}
 		}
 
@@ -324,9 +332,10 @@ namespace NXSys2DApp
 
 			profile.marker = ++markerSerial;
 			slot->serial = markerSerial;
+			slot->frame = NRemaster::Rendering::CurrentProfileFrame();
 			slot->submitted = std::chrono::steady_clock::now();
 			context->End(slot->query.Get());
-			PollMarkers(profile.previousBefore, profile.currentBefore, profile.pendingBefore, profile.oldestBefore);
+			PollMarkers(profile.previousBefore, profile.currentBefore, profile.pendingBefore, profile.oldestBefore, profile.oldestFrameBefore);
 		}
 
 		void EndProbe(NRemaster::Rendering::SPresentProfile& profile)
@@ -338,7 +347,7 @@ namespace NXSys2DApp
 			}
 
 			NRemaster::Rendering::CFramePhaseScope probe(NRemaster::Rendering::EFramePhase::PresentProbe);
-			PollMarkers(profile.previousAfter, profile.currentAfter, profile.pendingAfter, profile.oldestAfter);
+			PollMarkers(profile.previousAfter, profile.currentAfter, profile.pendingAfter, profile.oldestAfter, profile.oldestFrameAfter);
 			UINT last = 0;
 
 			if (swapChain->GetLastPresentCount(&last) == S_OK)
@@ -432,7 +441,7 @@ namespace NXSys2DApp
 
 		const bool profileFrames = properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0;
 		NRemaster::Rendering::EnableFrameProfile(profileFrames);
-		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=42 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=46 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
 
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);
@@ -958,6 +967,12 @@ namespace NXSys2DApp
 		const HRESULT result = graphics.swapChain->Present(graphics.vsync ? 1u : 0u, presentFlags);
 		presentProfile.End();
 		graphics.EndProbe(present);
+
+		if (graphics.terrain && graphics.profilePresent)
+		{
+			NRemaster::Rendering::CFramePhaseScope probe(NRemaster::Rendering::EFramePhase::PresentProbe);
+			graphics.terrain->PollTimings();
+		}
 
 		if (graphics.sprites)
 			graphics.sprites->FinishPresentedFrame(present);

@@ -4,6 +4,7 @@
 #include "ApplicationGlobals.h"
 #include "C2E2LevelOfDetailManager.h"
 #include "C2EngineDisplayAccess.h"
+#include "C2EngineGroundCache.h"
 #include "C2EngineDisplayManager.h"
 #include "C2EngineLandscapeDrawing.h"
 #include "C2EngineParticleDrawing.h"
@@ -18,6 +19,7 @@
 #include "C2RuntimeConstants.h"
 #include "GameMusic.h"
 #include "GouraudShader.h"
+#include "MasterPropertyManager.h"
 #include "NetworkSessionAccess.h"
 #include "RemasterLog.h"
 #include "SwitchIdentifiers.h"
@@ -29,12 +31,14 @@
 #include "XCrtFileAccess.h"
 #include "XNumericConstants.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <new>
+#include <unordered_map>
 #include <utility>
 #include "platform/Clock.h"
 
@@ -47,6 +51,74 @@ extern void __fastcall Display_l_DE_Debug_DrawGridLines(void* display);
 
 namespace NC2E2
 {
+	// Per-display renderer state stays outside the reconstructed display layout.
+	struct SStaticChange
+	{
+		const char* reason = "untracked";
+		std::uint32_t count = 0;
+		int left = 0, top = 0, right = 0, bottom = 0;
+		bool local = false;
+	};
+
+	struct SDisplayTerrain
+	{
+		SStaticChange change;
+		SGroundUsage usage;
+		bool whole = false, reference = false;
+	};
+
+	static std::unordered_map<void*, SDisplayTerrain> gStaticChanges;
+
+	void Display_InvalidateStatic(void* display, const char* reason, const std::int16_t* rectangle)
+	{
+		const bool pending = NC2Lifetime::Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag) != 0;
+		NC2Lifetime::Write<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
+		const auto entry = gStaticChanges.find(display);
+
+		if (entry == gStaticChanges.end())
+		{
+
+			return;
+		}
+
+		if (!rectangle && (std::strcmp(reason, "highlight_update") == 0 || std::strcmp(reason, "highlight_state") == 0))
+			Display_InvalidateGroundLight(display, nullptr);
+
+		if (!rectangle && (std::strcmp(reason, "renderer_switch") == 0 || std::strcmp(reason, "projection") == 0))
+			Display_ResetGroundCache(display);
+
+		auto& change = entry->second.change;
+
+		if (!pending)
+			change = { };
+
+		const bool local = rectangle && rectangle[2] > 0 && rectangle[3] > 0;
+
+		if (!local || !pending)
+		{
+			change.reason = reason;
+			change.local = local;
+		}
+
+		// Never downgrade a full invalidation to a regional update.
+
+		if (local && change.local)
+		{
+			const int x = rectangle[0], y = rectangle[1];
+			const int right = x + rectangle[2], bottom = y + rectangle[3];
+			change.left = pending ? (std::min)(change.left, x) : x;
+			change.top = pending ? (std::min)(change.top, y) : y;
+			change.right = pending ? (std::max)(change.right, right) : right;
+			change.bottom = pending ? (std::max)(change.bottom, bottom) : bottom;
+		}
+
+		++change.count;
+		const auto frame = NRemaster::Rendering::CurrentProfileFrame();
+
+		if (frame)
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_invalidation", "revision=46 frame=%llu display=%p source=%s sequence=%u local=%u map_x=%d map_y=%d map_w=%d map_h=%d", frame, display, reason, change.count, static_cast<unsigned>(local), rectangle ? rectangle[0] : 0, rectangle ? rectangle[1] : 0, rectangle ? rectangle[2] : 0, rectangle ? rectangle[3] : 0);
+	}
+
 	// Original function: FUN_0047c6fb; thirty packed map points at stride 0x48.
 	static void* DisplaySecondaryObjectReferences_Construct(void* references)
 	{
@@ -69,7 +141,7 @@ namespace NC2E2
 		}
 
 		NC2Lifetime::Write<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::HighlightingEnabled, enabled);
-		NC2Lifetime::Write<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
+		Display_InvalidateStatic(display, "highlight_state");
 	}
 
 	// Original function: FUN_0047ce8e; a missing point returns zero.
@@ -869,6 +941,15 @@ namespace NC2E2
 		Display_WriteField<void*>(display, NC2Layout::EngineDisplayOffset::GouraudShader, buffer);
 		Display_WriteField<NXBasics::CFont*>(display, NC2Layout::EngineDisplayOffset::Font, font);
 
+		try
+		{
+			gStaticChanges.try_emplace(display);
+		}
+		catch (const std::bad_alloc&)
+		{
+			// A display without tracking retains the original full rebuild path.
+		}
+
 		Display_InitScrollVariables(display);
 
 		C2DEngineDisplayManager::sTheObjectPtr->RegisterDisplayObject(display);
@@ -884,6 +965,8 @@ namespace NC2E2
 	void Display_Destruct(void* display)
 	{
 		C2DEngineDisplayManager::sTheObjectPtr->UnregisterDisplayObject(display);
+		Display_ResetGroundCache(display);
+		gStaticChanges.erase(display);
 
 		Display_ExitScrollVariables(display);
 
@@ -1024,14 +1107,14 @@ namespace NC2E2
 	{
 		const std::uint32_t current = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags);
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::DrawFlags, enabled ? current | flags : current & ~flags);
-		Display_WriteField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
+		Display_InvalidateStatic(display, "draw_flags");
 	}
 
 	// Original function: FUN_0047cc4a.
 	void DE_ToDraw_ToggleFlagset(void* display, std::uint32_t flags)
 	{
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::DrawFlags, Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags) ^ flags);
-		Display_WriteField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
+		Display_InvalidateStatic(display, "toggle_flags");
 	}
 
 	// Original function: FUN_0047cebf; rebuild scrolling only across zero.
@@ -1122,7 +1205,7 @@ namespace NC2E2
 		if (Display_ReadField<std::int32_t>(display, NC2Layout::EngineDisplayOffset::PlayerId) != playerId)
 		{
 			Display_WriteField(display, NC2Layout::EngineDisplayOffset::PlayerId, playerId);
-			Display_WriteField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
+			Display_InvalidateStatic(display, "controlling_player");
 		}
 	}
 
@@ -1149,7 +1232,7 @@ namespace NC2E2
 		std::uint32_t drawFlags;
 		std::memcpy(&drawFlags, bytes + NC2Layout::EngineDisplayOffset::DrawFlags, sizeof(drawFlags));
 
-		bytes[NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag] = std::byte{ 1 };
+		Display_InvalidateStatic(display, "projection");
 
 		if (horizontalSpacingPixels > 10)
 		{
@@ -1162,7 +1245,7 @@ namespace NC2E2
 
 		std::memcpy(bytes + NC2Layout::EngineDisplayOffset::DrawFlags, &drawFlags, sizeof(drawFlags));
 
-		bytes[NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag] = std::byte{ 1 };
+		Display_InvalidateStatic(display, "projection");
 
 		if (horizontalSpacingPixels > 5)
 		{
@@ -1175,7 +1258,7 @@ namespace NC2E2
 
 		std::memcpy(bytes + NC2Layout::EngineDisplayOffset::DrawFlags, &drawFlags, sizeof(drawFlags));
 
-		bytes[NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag] = std::byte{ 1 };
+		Display_InvalidateStatic(display, "projection");
 	}
 
 	// Original function: FUN_0047cb4d
@@ -1333,10 +1416,10 @@ namespace NC2E2
 		auto* auxiliaryBitmap = terrainReused && auxiliaryDepth == depth ? bitmaps.terrain.release() : new (std::nothrow) NXBasics::CBitmap(rectangle, auxiliaryDepth);
 
 		Display_WriteField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::StaticBitmap, auxiliaryBitmap);
-		Display_WriteField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, 1);
+		Display_InvalidateStatic(display, "scroll_buffer");
 
 		if (gCachedScrollDisplay == display)
-			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=42 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "zoom_scroll_buffers", "revision=46 zoom=%d drawing_reused=%u terrain_reused=%u drawing_retained=%u terrain_retained=%u", zoom, static_cast<unsigned>(drawingReused), static_cast<unsigned>(terrainReused && auxiliaryDepth == depth), static_cast<unsigned>(gCachedScrollBitmaps.drawing != nullptr), static_cast<unsigned>(gCachedScrollBitmaps.terrain != nullptr));
 	}
 
 	// Original function: FUN_0048150e
@@ -1585,7 +1668,7 @@ namespace NC2E2
 		NC2Logic::MapMigRectangle_CutInsideMap(rectangle);
 
 		if (C2IGG_EntryPoint_InputManager_Highlighting_Update(rectangle))
-			Display_WriteField(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, std::uint8_t{ 1 });
+			Display_InvalidateStatic(display, "highlight_update");
 	}
 
 	// Original function: FUN_0047c9ab.
@@ -1701,16 +1784,250 @@ namespace NC2E2
 		rectangle.bitmapY = Display_WrapBitmapCoordinate(rectangle.bitmapY, Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight));
 	}
 
+	static const char* Display_GroundCacheRestriction(const void* display)
+	{
+		if (!NRemaster::Rendering::HasHardwareTerrain || !NRemaster::Rendering::IsHardwareRendererSelected())
+			return "software";
+
+		auto* bitmap = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::StaticBitmap);
+
+		if (!bitmap || bitmap->GetDepth() != 2 || bitmap->GetBytesPerPixel() != 4)
+			return "pixel_format";
+
+		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+
+		if (properties && (properties->Property_GetIntegerValue("gfx_terrain_full_redraw") != 0 || !properties->Property_GetIntegerValue("gfx_terrain_map_cache", 1)))
+			return "forced";
+
+		if (Display_ReadField<float>(display, NC2Layout::DisplayDescriptionOffset::HorizontalSpacing) != NC2Runtime::DisplayProjection::DefaultHorizontalSpacing || Display_ReadField<float>(display, NC2Layout::DisplayDescriptionOffset::VerticalSpacing) != NC2Runtime::DisplayProjection::DefaultVerticalSpacing || Display_ReadField<float>(display, NC2Layout::DisplayDescriptionOffset::HeightScale) != NC2Runtime::DisplayProjection::DefaultHeightScale)
+			return "custom_projection";
+
+		return nullptr;
+	}
+
+	bool Display_DrawCachedGround(void* display, int worldX, int worldY, NXBasics::CBitmap* bitmap)
+	{
+		const auto entry = gStaticChanges.find(display);
+
+		if (entry == gStaticChanges.end() || entry->second.reference || Display_GroundCacheRestriction(display))
+			return false;
+
+		auto& state = entry->second;
+
+		return Display_CopyGroundPages(display, worldX, worldY, bitmap, !state.whole, state.usage);
+	}
+
 	// Original function: FUN_00481a74; l_DE_RebuildStaticCompletly.
-	static void Display_RebuildStaticCompletly(void* display, std::uint32_t pixelX, std::uint32_t pixelY)
+	static void Display_RebuildStaticCompletly(void* display, std::uint32_t pixelX, std::uint32_t pixelY, bool reference = false)
 	{
 		const S2DEngineDisplayRectangle rectangle{ pixelX, pixelY, 0, 0, Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight) };
+		const auto entry = gStaticChanges.find(display);
+		auto* state = entry == gStaticChanges.end() ? nullptr : &entry->second;
+
+		if (state)
+		{
+			state->whole = true;
+			state->reference = reference;
+
+			if (!reference)
+			{
+				auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+				state->usage.verify = properties && properties->Property_GetIntegerValue("gfx_renderer_verify");
+				state->usage.copied = false;
+				state->usage.reused = 0;
+				state->usage.regions.clear();
+			}
+		}
+
 		Display_l_DE_DoUpdateStaticPart1(display, nullptr, rectangle);
+
+		if (state)
+			state->whole = state->reference = false;
+
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::StaticBitmapX, 0u);
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::StaticBitmapY, 0u);
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag, std::uint8_t{ 0 });
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::WorldPixelX, pixelX);
 		Display_WriteField(display, NC2Layout::EngineDisplayOffset::WorldPixelY, pixelY);
+	}
+
+	static const char* Display_PrepareStaticRegion(void* display, const SStaticChange& change, std::uint32_t pixelX, std::uint32_t pixelY, S2DEngineDisplayRectangle& region)
+	{
+		if (const auto* reason = Display_GroundCacheRestriction(display))
+			return reason;
+
+		const int stepX = Display_ReadField<int>(display, NC2Layout::DisplayDescriptionOffset::MicroHorizontalPixels);
+		const int stepY = Display_ReadField<int>(display, NC2Layout::DisplayDescriptionOffset::MicroVerticalPixels);
+		const int x = NXBasics::Runtime_TimeSigned32(pixelX), y = NXBasics::Runtime_TimeSigned32(pixelY);
+		const int width = Display_ReadField<int>(display, NC2Layout::EngineDisplayOffset::BufferWidth);
+		const int height = Display_ReadField<int>(display, NC2Layout::EngineDisplayOffset::BufferHeight);
+
+		// Cover the static field traversal in Display_l_DE_DrawStatic, including
+		// staggered vertices, raised terrain, landscape overhang and adjacent quads.
+		constexpr int horizontalMargin = 2 * 5, upperMargin = 2 * 20, lowerMargin = 10;
+		const int worldWidth = Display_ReadField<int>(display, NC2Layout::DisplayDescriptionOffset::WorldWidthPixels);
+		const int worldHeight = Display_ReadField<int>(display, NC2Layout::DisplayDescriptionOffset::WorldHeightPixels);
+		const int minX = (change.left - horizontalMargin) * stepX;
+		const int minY = (change.top - upperMargin) * stepY;
+		const int maxX = (change.right + horizontalMargin) * stepX;
+		const int maxY = (change.bottom + lowerMargin) * stepY;
+
+		// Macro vertices wrap at world boundaries. A single rectangle cannot
+		// describe a change that also affects the opposite visible edge.
+
+		if ((minX < 0 && x + width > worldWidth + minX) || (minY < 0 && y + height > worldHeight + minY) || (maxX > worldWidth && x < maxX - worldWidth) || (maxY > worldHeight && y < maxY - worldHeight))
+			return "wrapped_change";
+
+		const int left = (std::max)(minX, x);
+		const int top = (std::max)(minY, y);
+		const int right = (std::min)(maxX, x + width);
+		const int bottom = (std::min)(maxY, y + height);
+
+		if (right <= left || bottom <= top)
+			return "outside_view";
+
+		if (right - left == width && bottom - top == height)
+			return "full_coverage";
+
+		region.worldX = static_cast<std::uint32_t>(left);
+		region.worldY = static_cast<std::uint32_t>(top);
+		region.bitmapX = static_cast<std::uint32_t>(left - x);
+		region.bitmapY = static_cast<std::uint32_t>(top - y);
+		region.width = static_cast<std::uint32_t>(right - left);
+		region.height = static_cast<std::uint32_t>(bottom - top);
+
+		return nullptr;
+	}
+
+	static void Display_ProfileStaticUpdate(const void* display, const SStaticChange& change, const char* kind, const char* reason, const S2DEngineDisplayRectangle& region)
+	{
+		const auto frame = NRemaster::Rendering::CurrentProfileFrame();
+
+		if (!frame)
+		{
+
+			return;
+		}
+
+		const auto width = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth);
+		const auto height = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight);
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_update_profile", "revision=46 frame=%llu display=%p kind=%s reason=%s source=%s changes=%u map_x=%d map_y=%d map_w=%d map_h=%d world_x=%d world_y=%d bitmap_x=%u bitmap_y=%u width=%u height=%u pixels=%llu buffer_pixels=%llu", frame, display, kind, reason, change.reason, change.count, change.left, change.top, change.right - change.left, change.bottom - change.top, NXBasics::Runtime_TimeSigned32(region.worldX), NXBasics::Runtime_TimeSigned32(region.worldY), region.bitmapX, region.bitmapY, region.width, region.height, static_cast<unsigned long long>(region.width) * region.height, static_cast<unsigned long long>(width) * height);
+	}
+
+	struct SRegionMismatch
+	{
+		std::uint64_t pixels = 0, rgb = 0;
+		int firstX = -1, firstY = -1;
+		std::uint32_t actual = 0, expected = 0;
+		NXBasics::SRectangle bounds{ 0, 0, 0, 0 };
+
+		void Add(int x, int y, std::uint32_t value, std::uint32_t reference)
+		{
+			if (!pixels)
+			{
+				firstX = x;
+				firstY = y;
+				actual = value;
+				expected = reference;
+				bounds.SetVariables(x, y, 1, 1);
+			}
+			else
+			{
+				bounds.CombineWith({ x, y, 1, 1 });
+			}
+
+			++pixels;
+
+			if ((value ^ reference) & 0x00FFFFFFu)
+				++rgb;
+		}
+
+		void Log(const char* area, std::uint64_t comparison) const
+		{
+			if (pixels)
+				NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_difference", "revision=46 frame=%llu comparison=%llu area=%s pixels=%llu rgb_pixels=%llu first_x=%d first_y=%d actual=0x%08X expected=0x%08X bounds_x=%d bounds_y=%d bounds_w=%d bounds_h=%d", NRemaster::Rendering::CurrentProfileFrame(), comparison, area, pixels, rgb, firstX, firstY, actual, expected, bounds.x, bounds.y, bounds.width, bounds.height);
+		}
+	};
+
+	// Verify the region selection itself. Journal replay checks only submitted
+	// commands, so it cannot detect stale pixels outside the refreshed area.
+	static void Display_VerifyStaticRegion(void* display, const SStaticChange& change, const S2DEngineDisplayRectangle& region, std::uint32_t pixelX, std::uint32_t pixelY)
+	{
+		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+
+		if (!properties || !properties->Property_GetIntegerValue("gfx_renderer_verify"))
+		{
+
+			return;
+		}
+
+		auto* drawing = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::DrawingBitmap);
+		auto* bitmap = Display_ReadField<NXBasics::CBitmap*>(display, NC2Layout::EngineDisplayOffset::StaticBitmap);
+		const auto width = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth);
+		const auto height = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight);
+
+		if (!drawing || drawing == bitmap || drawing->GetDepth() != 2 || drawing->GetBytesPerPixel() != 4 || !(drawing->GetRectangle() == bitmap->GetRectangle()))
+		{
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_compare_unavailable", "revision=46 source=%s reason=drawing_view", change.reason);
+
+			return;
+		}
+
+		// Verify runs can have frame profiling disabled.
+		static std::uint64_t comparisons = 0;
+		const auto comparison = ++comparisons;
+		const auto& usage = gStaticChanges.at(display).usage;
+		const auto reusedPixels = usage.reused;
+
+		// Unwrap into the existing drawing buffer before the foreground pass.
+		// Synchronize both results independently and keep the full reference.
+		Display_CopyStaticBitmap(display);
+		const auto* partial = static_cast<const std::uint32_t*>(drawing->GetUnclippedPixelPtr(0, 0));
+		Display_ProfileStaticUpdate(display, change, "full", "verify_reference", { pixelX, pixelY, 0, 0, width, height });
+		Display_RebuildStaticCompletly(display, pixelX, pixelY, true);
+		const auto* reference = static_cast<const std::uint32_t*>(bitmap->GetUnclippedPixelPtr(0, 0));
+		SRegionMismatch inside, outside, retained;
+		int firstX = -1, firstY = -1;
+
+		for (std::uint32_t y = 0; y < height; ++y)
+		{
+			const auto* actual = partial + y * drawing->GetRowPixelCount();
+			const auto* expected = reference + y * bitmap->GetRowPixelCount();
+
+			if (std::memcmp(actual, expected, width * sizeof(*actual)) == 0)
+				continue;
+
+			for (std::uint32_t x = 0; x < width; ++x)
+			{
+				if (actual[x] == expected[x])
+					continue;
+
+				const NXBasics::SPoint point{ static_cast<int>(x), static_cast<int>(y) };
+
+				if (firstX < 0)
+				{
+					firstX = point.x;
+					firstY = point.y;
+				}
+
+				const bool dirty = x - region.bitmapX < region.width && y - region.bitmapY < region.height;
+				(dirty ? inside : outside).Add(point.x, point.y, actual[x], expected[x]);
+
+				for (const auto& saved : usage.regions)
+				{
+					if (point.IsInside(saved))
+					{
+						retained.Add(point.x, point.y, actual[x], expected[x]);
+						break;
+					}
+				}
+			}
+		}
+
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "terrain_region_compare", "revision=46 frame=%llu comparison=%llu source=%s width=%u height=%u world_x=%d world_y=%d dirty_x=%u dirty_y=%u dirty_w=%u dirty_h=%u reused_pixels=%llu mismatched_pixels=%llu inside=%llu outside=%llu reused_mismatches=%llu first_x=%d first_y=%d", NRemaster::Rendering::CurrentProfileFrame(), comparison, change.reason, width, height, NXBasics::Runtime_TimeSigned32(pixelX), NXBasics::Runtime_TimeSigned32(pixelY), region.bitmapX, region.bitmapY, region.width, region.height, reusedPixels, inside.pixels + outside.pixels, inside.pixels, outside.pixels, retained.pixels, firstX, firstY);
+		inside.Log("inside", comparison);
+		outside.Log("outside", comparison);
+		retained.Log("reused", comparison);
 	}
 
 	// Original function: FUN_004817dc; l_DE_DoUpdateStatic.
@@ -1725,21 +2042,54 @@ namespace NC2E2
 		const std::uint32_t width = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth);
 		const std::uint32_t height = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight);
 
-		if (NXBasics::Runtime_TimeSigned32(absoluteX) >= NXBasics::Runtime_TimeSigned32(width) || NXBasics::Runtime_TimeSigned32(absoluteY) >= NXBasics::Runtime_TimeSigned32(height) || Display_ReadField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag) != 0)
-		{
-			Display_RebuildStaticCompletly(display, pixelX, pixelY);
-			return;
-		}
+		const bool invalidated = Display_ReadField<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag) != 0;
 
-		if (dx == 0 && dy == 0)
+		if (!invalidated && dx == 0 && dy == 0)
 			return;
+
+		SStaticChange change;
+
+		if (invalidated)
+		{
+			const auto entry = gStaticChanges.find(display);
+
+			if (entry != gStaticChanges.end())
+				change = std::exchange(entry->second.change, SStaticChange{ });
+		}
 
 		const std::uint32_t product = dx * dy;
 		const std::uint32_t area = (product & NXBasics::IntegerRange::Bit31) != 0 ? 0u - product : product;
+		const char* fullReason = nullptr;
+		S2DEngineDisplayRectangle region{ };
 
-		if ((area * 100u) / (height * width) >= NC2Runtime::DisplayScrolling::FullRebuildAreaPercent)
+		if (invalidated && !change.local)
 		{
+			fullReason = change.reason;
+		}
+		else if (NXBasics::Runtime_TimeSigned32(absoluteX) >= NXBasics::Runtime_TimeSigned32(width) || NXBasics::Runtime_TimeSigned32(absoluteY) >= NXBasics::Runtime_TimeSigned32(height))
+		{
+			fullReason = "scroll_distance";
+		}
+		else if ((area * 100u) / (height * width) >= NC2Runtime::DisplayScrolling::FullRebuildAreaPercent)
+		{
+			fullReason = "scroll_area";
+		}
+		else if (change.local)
+		{
+			fullReason = Display_PrepareStaticRegion(display, change, pixelX, pixelY, region);
+		}
+
+		if (fullReason || change.local)
+		{
+			if (fullReason)
+				region = { pixelX, pixelY, 0, 0, width, height };
+
+			Display_ProfileStaticUpdate(display, change, fullReason ? "full" : "partial", fullReason ? fullReason : change.reason, region);
 			Display_RebuildStaticCompletly(display, pixelX, pixelY);
+			const auto entry = gStaticChanges.find(display);
+
+			if (entry != gStaticChanges.end() && entry->second.usage.copied && entry->second.usage.verify)
+				Display_VerifyStaticRegion(display, change, region, pixelX, pixelY);
 
 			return;
 		}
@@ -1749,6 +2099,7 @@ namespace NC2E2
 			const bool movesRight = NXBasics::Runtime_TimeSigned32(dx) > 0;
 			S2DEngineDisplayRectangle rectangle{ oldX + (movesRight ? width : dx), oldY + dy, Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::StaticBitmapX) + (movesRight ? width : dx), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::StaticBitmapY) + dy, absoluteX, height };
 			Display_WrapStaticBitmapPosition(display, rectangle);
+			Display_ProfileStaticUpdate(display, { }, "strip", "scroll_x", rectangle);
 			Display_l_DE_DoUpdateStaticPart1(display, nullptr, rectangle);
 		}
 
@@ -1759,6 +2110,7 @@ namespace NC2E2
 			const std::uint32_t updatedHeight = Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferHeight);
 			S2DEngineDisplayRectangle rectangle{ Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::WorldPixelX) + (movesRight ? dx : 0u), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::WorldPixelY) + (movesDown ? updatedHeight : dy), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::StaticBitmapX) + (movesRight ? dx : 0u), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::StaticBitmapY) + (movesDown ? updatedHeight : dy), Display_ReadField<std::uint32_t>(display, NC2Layout::EngineDisplayOffset::BufferWidth) - absoluteX, absoluteY };
 			Display_WrapStaticBitmapPosition(display, rectangle);
+			Display_ProfileStaticUpdate(display, { }, "strip", "scroll_y", rectangle);
 			Display_l_DE_DoUpdateStaticPart1(display, nullptr, rectangle);
 		}
 

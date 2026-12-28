@@ -616,7 +616,7 @@ namespace NC2InGameGuiMiscWindows
 				properties->Options_Save_InGame();
 
 				if (NC2E2::C2DEngineDisplayManager::sTheObjectPtr != nullptr)
-					NC2E2::C2DEngineDisplayManager::sTheObjectPtr->InformThatStaticMapChanged();
+					NC2E2::C2DEngineDisplayManager::sTheObjectPtr->InformThatStaticMapChanged("renderer_switch");
 
 				break;
 			case SwitchIds::OptionsWindowCommand::UpdateGameSpeed:

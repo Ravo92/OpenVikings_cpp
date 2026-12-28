@@ -119,10 +119,17 @@ namespace NC2Logic
 			{
 				io->IO_File_ReadAndUnpackBinary(scratch, microCount * 2u);
 
+				std::uint16_t common = 0xffffu;
+
 				for (std::uint32_t index = 0; index < microCount; ++index)
 				{
-					Write<std::uint16_t>(microPoints + index * NC2Layout::RecordSize::MapMicroPointUnsigned, offset, Read<std::uint16_t>(scratch, index * NC2Layout::RecordSize::SerializedWordUnsigned));
+					const auto value = Read<std::uint16_t>(scratch, index * NC2Layout::RecordSize::SerializedWordUnsigned);
+					Write<std::uint16_t>(microPoints + index * NC2Layout::RecordSize::MapMicroPointUnsigned, offset, value);
+					common &= value;
 				}
+
+				if (offset == NC2Layout::MapMicroPointOffset::ExplorationMask)
+					GameMap_Exploration_SetFullyExploredPlayers(microCount ? common : 0);
 			};
 
 			switch (marker)

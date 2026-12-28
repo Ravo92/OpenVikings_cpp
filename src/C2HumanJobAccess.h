@@ -29,6 +29,7 @@ namespace NC2Logic
 	bool Human_IsProducingVehicle(const void* human);
 	bool Human_IsAgeBaby(const void* human);
 	bool Human_IsJobBuilder(const void* human);
+	inline constexpr std::uint32_t ScoutExplorationRadius = 20u;
 	bool Human_IsJobScout(const void* human);
 	bool Human_IsJobHunter(const void* human);
 	bool Human_IsJobBreeder(const void* human);

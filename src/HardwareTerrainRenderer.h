@@ -17,9 +17,11 @@ namespace NRemaster::Rendering
 		~CTerrainRenderer();
 		CTerrainRenderer(const CTerrainRenderer&) = delete;
 		CTerrainRenderer& operator=(const CTerrainRenderer&) = delete;
-		bool Begin(NXBasics::CBitmap* bitmap, CBitmapRenderer& bitmaps);
-		bool Submit(const NToolGouraudShader::CGouraudShader& shader, const NToolGouraudShader::SScanline* rows, std::uint32_t mode, bool middleOnLeft = false);
+		bool IsUsable() const;
+		bool Begin(NXBasics::CBitmap* bitmap, CBitmapRenderer& bitmaps, const char* layer);
+		bool Submit(const NToolGouraudShader::CGouraudShader& shader, const NToolGouraudShader::SScanline* rows, std::uint32_t mode, bool middleOnLeft = false, const std::uint32_t* lights = nullptr);
 		void End();
+		void PollTimings();
 
 	  private:
 		struct SState;

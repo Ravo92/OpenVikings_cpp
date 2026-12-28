@@ -29,6 +29,8 @@ namespace NC2E2
 		void RegisterDisplayObject(void* display);
 		void UnregisterDisplayObject(void* display);
 		void InformThatStaticMapChanged();
+		void InformThatStaticMapChanged(const char* reason);
+		void InformThatStaticMapChanged(const std::int16_t* rectangle, std::uint32_t playerId, const char* reason);
 		void InformThatStaticMapChanged(const std::int16_t* rectangle, std::uint32_t playerId);
 		void InformThatMapXtructed();
 		void InformThatLoadDone();

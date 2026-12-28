@@ -1,5 +1,6 @@
 #include "C2EngineDisplayAccess.h"
 #include "C2EngineDisplayManager.h"
+#include "C2EngineGroundCache.h"
 #include "C2GameMapAccess.h"
 #include "C2MapGeometry.h"
 #include "C2ObjectLayout.h"
@@ -16,7 +17,7 @@ namespace NC2E2
 	// ABI adapter for the typed InformThatStaticMapChanged overload.
 	void __fastcall DisplayManager_InformThatStaticMapChanged(void* manager, void* /*unusedEdx*/, const void* rectangle, std::int32_t playerId)
 	{
-		static_cast<C2DEngineDisplayManager*>(manager)->InformThatStaticMapChanged(static_cast<const std::int16_t*>(rectangle), static_cast<std::uint32_t>(playerId));
+		static_cast<C2DEngineDisplayManager*>(manager)->InformThatStaticMapChanged(static_cast<const std::int16_t*>(rectangle), static_cast<std::uint32_t>(playerId), "house_area");
 	}
 
 	// Original function: FUN_004811ae
@@ -91,6 +92,11 @@ namespace NC2E2
 	// Original function: FUN_00481228.
 	void C2DEngineDisplayManager::InformThatStaticMapChanged(const std::int16_t* rectangle, std::uint32_t playerId)
 	{
+		InformThatStaticMapChanged(rectangle, playerId, "map_points");
+	}
+
+	void C2DEngineDisplayManager::InformThatStaticMapChanged(const std::int16_t* rectangle, std::uint32_t playerId, const char* reason)
+	{
 		Iterator iterator(*this);
 
 		for (void* display = iterator.First(); display != nullptr; display = iterator.Next())
@@ -99,19 +105,32 @@ namespace NC2E2
 			std::memcpy(&player, static_cast<const std::byte*>(display) + NC2Layout::EngineDisplayOffset::PlayerId, sizeof(player));
 			const auto* visible = reinterpret_cast<const std::int16_t*>(static_cast<const std::byte*>(display) + NC2Layout::EngineDisplayOffset::MapRectangle);
 
-			if ((playerId == NXBasics::IntegerRange::UInt32Maximum || playerId == player) && NC2Logic::MapMigRectangle_IsTouching(rectangle, visible))
-				static_cast<std::byte*>(display)[NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag] = std::byte{ 1 };
+			if (playerId != NXBasics::IntegerRange::UInt32Maximum && playerId != player)
+				continue;
+
+			// A later camera move may expose a page that is currently off screen.
+
+			if (std::strcmp(reason, "player_region") == 0)
+				Display_InvalidateGroundLight(display, rectangle);
+
+			if (NC2Logic::MapMigRectangle_IsTouching(rectangle, visible))
+				Display_InvalidateStatic(display, reason, rectangle);
 		}
 	}
 
 	// Original function: FUN_00481284
 	void C2DEngineDisplayManager::InformThatStaticMapChanged()
 	{
+		InformThatStaticMapChanged("level_of_detail");
+	}
+
+	void C2DEngineDisplayManager::InformThatStaticMapChanged(const char* reason)
+	{
 		Iterator iterator(*this);
 
 		for (void* display = iterator.First(); display != nullptr; display = iterator.Next())
 		{
-			static_cast<std::byte*>(display)[NC2Layout::EngineDisplayOffset::StaticRebuildRequiredFlag] = std::byte{ 1 };
+			Display_InvalidateStatic(display, reason);
 		}
 	}
 
@@ -123,6 +142,7 @@ namespace NC2E2
 
 		for (void* display = iterator.First(); display != nullptr; display = iterator.Next())
 		{
+			Display_ResetGroundCache(display);
 			Display_ReInit(display);
 			DE_SetWantedPositionToMapPoint(display, &center);
 		}
@@ -146,6 +166,7 @@ namespace NC2E2
 
 		for (void* display = iterator.First(); display != nullptr; display = iterator.Next())
 		{
+			Display_ResetGroundCache(display);
 			std::uint8_t enabled;
 			void* target;
 			std::memcpy(&enabled, static_cast<const std::byte*>(display) + NC2Layout::EngineDisplayOffset::PrimaryReferenceEnabled, sizeof(enabled));
