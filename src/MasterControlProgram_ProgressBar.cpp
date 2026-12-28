@@ -1,3 +1,4 @@
+#include "C2EngineDisplayAccess.h"
 #include "C2LanguageTools.h"
 #include "GameProfile.h"
 #include "MasterControlProgram.h"
@@ -113,6 +114,21 @@ namespace NMasterControlProgram
 
 		if (mProgressBar)
 			ProgressBar_PrintToScreen();
+	}
+
+	void CMasterControlProgram::PrepareLoadedTerrain(const char* stage)
+	{
+		if (!NC2E2::Display_PreloadGroundCaches(stage) || !mProgressBar)
+		{
+
+			return;
+		}
+
+		// Present the completed loading interval once, without incrementing
+		// the original progress counter or repeating the progress-bar delay.
+		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
+		app->BitmapToScreen(mProgressBar, 0, 0);
+		app->UpdateDisplay();
 	}
 
 	// Original function: FUN_00402620

@@ -1,7 +1,10 @@
 #include "GameMusic.h"
 #include "DSManager.h"
+#include "MainMenuGuiManager.h"
 #include "MasterControlProgram.h"
+#include "RendererFrameProfile.h"
 #include "X2DApplication.h"
+#include "XMMouseManager.h"
 
 #include <thread>
 #include <chrono>
@@ -101,6 +104,9 @@ namespace NMasterControlProgram
 	// Original function: FUN_0040241e
 	bool CMasterControlProgram::System_Update()
 	{
+		// The first menu update consumes input and clears the desktop flag before presentation.
+		const bool firstMenuFrame = mProgramState == TProgramState::MainMenu && NC2MainMenuGuiManager::CGuiManager::mStaticVars.desktopUpdateFlag != 0;
+
 		switch (mProgramState)
 		{
 			case TProgramState::TitleScreen:
@@ -124,18 +130,26 @@ namespace NMasterControlProgram
 				break;
 		}
 
+		NRemaster::Rendering::CFramePhaseScope audioProfile(NRemaster::Rendering::EFramePhase::Audio);
+
 		if (auto* sound = NDSManager::CManager::sTheObjectPtr)
 			sound->System_Update();
 
 		NGameMusic::Update();
+		audioProfile.End();
+
 		auto* app = NXSys2DApp::CApplication::sTheObjectPtr;
 		app->UpdateDisplay();
+
+		if (firstMenuFrame)
+			NXSysMouseManager::CMouseManager::sTheObjectPtr->DiscardMenuLoadingClicks();
 
 		DisplayResolution_CheckChangeRequest();
 		System_ProgramState_ExecuteWantedChange();
 
 		if (!app->IsWindowActive() && !app->IsApplicationActive())
 		{
+			NRemaster::Rendering::CFramePhaseScope inactiveWaitProfile(NRemaster::Rendering::EFramePhase::InactiveWait);
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
 

@@ -106,8 +106,10 @@ namespace NC2GuiToolsBase
 
 		static void DynamicData_Load();
 		static void DynamicData_Free();
+		static std::uint64_t BackgroundGeneration(const NXBasics::CBitmap* bitmap) noexcept;
 
 	  private:
+		inline static std::uint64_t sBackgroundGeneration = 0;
 		std::uint8_t mState;
 	};
 

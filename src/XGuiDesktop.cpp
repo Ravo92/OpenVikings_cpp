@@ -1,6 +1,7 @@
 #include "XGuiElementAccess.h"
 #include "C2LifetimeAccess.h"
 #include "C2ObjectLayout.h"
+#include "RendererFrameProfile.h"
 #include "render/SpriteSubmission.h"
 #include "render/Hud.h"
 #include "XBitmap.h"
@@ -644,10 +645,13 @@ namespace NXBaseGui
 	{
 		std::uint32_t result = 0;
 		std::memcpy(&mWorkResult, &result, sizeof(result));
+		NRemaster::Rendering::CFramePhaseScope inputProfile(NRemaster::Rendering::EFramePhase::GuiInput);
 		l_Message_HandleMouse(processInput);
 		l_Message_HandleKeyBoard(processInput);
 		l_WindowCloseList_Do();
+		inputProfile.End();
 
+		NRemaster::Rendering::CFramePhaseScope desktopProfile(NRemaster::Rendering::EFramePhase::GuiDesktop);
 		[[maybe_unused]] const auto frame = NRemaster::Rendering::BeginGuiFrame(mDisplayBitmap);
 
 		if (NXSys2DApp::IsRemasterHudBitmap(mDisplayBitmap))

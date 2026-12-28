@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <list>
+#include <new>
 #include <utility>
 
 namespace NXBasics
@@ -22,8 +23,23 @@ namespace NXBasics
 		if (font == nullptr || text == nullptr)
 			return true;
 
-		if (!Text_TryEncode1252(Text_ToWide(text), legacy))
+		// ASCII is identical in UTF-8 and Windows-1252. Keep the existing
+		// decoder for all other text, including BOMs and legacy code pages.
+		const char* end = text;
+
+		while (*end && static_cast<unsigned char>(*end) < 128)
+		{
+			++end;
+		}
+
+		if (!*end)
+		{
+			legacy.assign(text, end);
+		}
+		else if (!Text_TryEncode1252(Text_ToWide(text), legacy))
+		{
 			return false;
+		}
 
 		if (legacy.empty())
 			return true;
@@ -46,6 +62,10 @@ namespace NXBasics
 	{
 		using NRemaster::Rendering::STextRaster;
 
+		// Keep only the working set. Sprite submissions take their own copy
+		// of glyph coverage, so old layouts can expire at frame boundaries.
+		std::list<STextRaster> currentRasters, previousRasters;
+
 		int FontSize(const void* font)
 		{
 			int height = 10;
@@ -58,9 +78,6 @@ namespace NXBasics
 
 		const STextRaster* GetRaster(const void* font, const char* text, int wrap)
 		{
-			// Cache only owned data. Fonts and palettes may be unloaded between screens.
-			static std::list<STextRaster> cache;
-			static std::size_t cacheBytes = 0;
 			auto wide = Text_ToWide(text);
 
 			if (wide.empty() || wide.size() > 32768)
@@ -69,12 +86,16 @@ namespace NXBasics
 			const int size = FontSize(font);
 			wrap = (std::clamp)(wrap, 0, 8192);
 
-			for (auto entry = cache.begin(); entry != cache.end(); ++entry)
+			for (auto* cache : { &currentRasters, &previousRasters })
 			{
-				if (entry->size == size && entry->wrap == wrap && entry->text == wide)
+				for (auto entry = cache->begin(); entry != cache->end(); ++entry)
 				{
-					cache.splice(cache.begin(), cache, entry);
-					return &cache.front();
+					if (entry->size == size && entry->wrap == wrap && entry->text == wide)
+					{
+						currentRasters.splice(currentRasters.begin(), *cache, entry);
+
+						return &currentRasters.front();
+					}
 				}
 			}
 
@@ -83,22 +104,26 @@ namespace NXBasics
 			raster.size = size;
 			raster.wrap = wrap;
 
-			if (!NRemaster::Rendering::RasterizeText(raster))
-				return nullptr;
-
-			const auto bytes = raster.pixels.size() * 4;
-
-			while (!cache.empty() && (cache.size() >= 128 || cacheBytes + bytes > 16u * 1024u * 1024u))
+			try
 			{
-				cacheBytes -= cache.back().pixels.size() * 4;
-				cache.pop_back();
+				if (!NRemaster::Rendering::RasterizeText(raster))
+					return nullptr;
+
+				currentRasters.push_front(std::move(raster));
+			}
+			catch (const std::bad_alloc&)
+			{
+				return nullptr;
 			}
 
-			cache.push_front(std::move(raster));
-			cacheBytes += bytes;
-
-			return &cache.front();
+			return &currentRasters.front();
 		}
+	}
+
+	void UnicodeFont_FinishFrame()
+	{
+		previousRasters.clear();
+		previousRasters.swap(currentRasters);
 	}
 
 	std::int32_t UnicodeFont_Measure(const void* font, const char* text, bool height, std::int32_t wrapWidth)

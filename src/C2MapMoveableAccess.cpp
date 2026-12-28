@@ -19,6 +19,7 @@
 #include "C2VehicleAccess.h"
 #include "C2VehicleSimulation.h"
 #include "RemasterAILog.h"
+#include "RendererFrameProfile.h"
 #include "SwitchIdentifiers.h"
 #include "XNumericConstants.h"
 
@@ -115,8 +116,15 @@ namespace NC2Logic
 	// Original function: FUN_00439079; preserve its distinct native boundary.
 	void MapMoveable_DoOneGameTick_Human(void* moveable, void* human)
 	{
+		NRemaster::Rendering::CFramePhaseScope moveableProfile(NRemaster::Rendering::EFramePhase::TickHuman);
 		RemasterAILog::WorkerState(human, "tick");
-		Human_AI_DoUpdateConditions(human);
+		NRemaster::Rendering::CFramePhaseScope conditionsProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+		{
+			NRemaster::Rendering::CHumanAiScope conditions(NRemaster::Rendering::EHumanAiPhase::Conditions, human);
+			Human_AI_DoUpdateConditions(human);
+		}
+
+		conditionsProfile.End();
 
 		if (Read<std::uint8_t>(moveable, NC2Layout::MapMoveableOffset::AttachedToMapFlag) != 0)
 		{
@@ -157,7 +165,9 @@ namespace NC2Logic
 					return;
 				}
 
+				NRemaster::Rendering::CFramePhaseScope pathProfile(NRemaster::Rendering::EFramePhase::TickHumanPath);
 				auto direction = MapPathfinderElement_GetNextDirection(pathfinder);
+				pathProfile.End();
 
 				if (direction == NC2Runtime::PathfinderDirectionResult::Deferred)
 				{
@@ -167,7 +177,16 @@ namespace NC2Logic
 
 				if (direction >= 0)
 				{
-					if (!Human_AI_DoNewMapPositionReached(human, false))
+					NRemaster::Rendering::CFramePhaseScope positionProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+					bool reached;
+
+					{
+						NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
+						reached = Human_AI_DoNewMapPositionReached(human, false);
+					}
+					positionProfile.End();
+
+					if (!reached)
 					{
 						MapMoveable_Pathfinder_Stop(moveable);
 						direction = -3;
@@ -196,20 +215,28 @@ namespace NC2Logic
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Arrived)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+					NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
 					Human_AI_DoNewMapPositionReached(human, true);
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Failed)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+					NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
 					Human_AI_DoPathfinderFailed(human);
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Stopped)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
+					NRemaster::Rendering::CHumanAiScope movement(NRemaster::Rendering::EHumanAiPhase::Movement, human);
 					Human_AI_DoPathfinderStopped(human);
 				}
 			}
 		}
 
+		NRemaster::Rendering::CFramePhaseScope aiProfile(NRemaster::Rendering::EFramePhase::TickHumanAi);
 		Human_AI_DoUpdateAI(human);
+		aiProfile.End();
 
 		if (Read<std::uint8_t>(moveable, NC2Layout::MapMoveableOffset::AttachedToMapFlag) != 0)
 			Tool_Map_CheckUserInformationAboutEnemies(Read<std::uint32_t>(human, NC2Layout::HumanOffset::PlayerId), static_cast<std::byte*>(moveable) + NC2Layout::MapMoveableOffset::MapPosition);
@@ -220,7 +247,10 @@ namespace NC2Logic
 	// Original function: FUN_004391EB; preserve its distinct native boundary.
 	void MapMoveable_DoOneGameTick_Animal(void* moveable, void* animal)
 	{
+		NRemaster::Rendering::CFramePhaseScope moveableProfile(NRemaster::Rendering::EFramePhase::TickAnimal);
+		NRemaster::Rendering::CFramePhaseScope conditionsProfile(NRemaster::Rendering::EFramePhase::TickAnimalAi);
 		Animal_DoUpdateConditions(animal);
+		conditionsProfile.End();
 
 		if (Read<std::uint8_t>(moveable, NC2Layout::MapMoveableOffset::AttachedToMapFlag) != 0)
 		{
@@ -261,7 +291,9 @@ namespace NC2Logic
 					return;
 				}
 
+				NRemaster::Rendering::CFramePhaseScope pathProfile(NRemaster::Rendering::EFramePhase::TickAnimalPath);
 				auto direction = MapPathfinderElement_GetNextDirection(pathfinder);
+				pathProfile.End();
 
 				if (direction == NC2Runtime::PathfinderDirectionResult::Deferred)
 				{
@@ -271,7 +303,11 @@ namespace NC2Logic
 
 				if (direction >= 0)
 				{
-					if (!Animal_DoNewMapPositionReached(animal, false))
+					NRemaster::Rendering::CFramePhaseScope positionProfile(NRemaster::Rendering::EFramePhase::TickAnimalAi);
+					const bool reached = Animal_DoNewMapPositionReached(animal, false);
+					positionProfile.End();
+
+					if (!reached)
 					{
 						MapMoveable_Pathfinder_Stop(moveable);
 						direction = -3;
@@ -300,20 +336,25 @@ namespace NC2Logic
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Arrived)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickAnimalAi);
 					Animal_DoNewMapPositionReached(animal, true);
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Failed)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickAnimalAi);
 					Animal_DoPathfinderFailed(animal);
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Stopped)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickAnimalAi);
 					Animal_DoPathfinderStopped(animal);
 				}
 			}
 		}
 
+		NRemaster::Rendering::CFramePhaseScope aiProfile(NRemaster::Rendering::EFramePhase::TickAnimalAi);
 		Animal_DoUpdateAI(animal);
+		aiProfile.End();
 
 		if (Read<std::uint8_t>(moveable, NC2Layout::MapMoveableOffset::AttachedToMapFlag) != 0)
 			Tool_Map_CheckUserInformationAboutEnemies(Read<std::uint32_t>(animal, NC2Layout::AnimalOffset::PlayerId), static_cast<std::byte*>(moveable) + NC2Layout::MapMoveableOffset::MapPosition);
@@ -322,7 +363,10 @@ namespace NC2Logic
 	// Original function: FUN_00439352; preserve its distinct native boundary.
 	void MapMoveable_DoOneGameTick_Vehicle(void* moveable, void* vehicle)
 	{
+		NRemaster::Rendering::CFramePhaseScope moveableProfile(NRemaster::Rendering::EFramePhase::TickVehicle);
+		NRemaster::Rendering::CFramePhaseScope conditionsProfile(NRemaster::Rendering::EFramePhase::TickVehicleAi);
 		Vehicle_DoUpdateConditions(vehicle);
+		conditionsProfile.End();
 
 		if (Read<std::uint8_t>(moveable, NC2Layout::MapMoveableOffset::AttachedToMapFlag) != 0)
 		{
@@ -363,7 +407,9 @@ namespace NC2Logic
 					return;
 				}
 
+				NRemaster::Rendering::CFramePhaseScope pathProfile(NRemaster::Rendering::EFramePhase::TickVehiclePath);
 				auto direction = MapPathfinderElement_GetNextDirection(pathfinder);
+				pathProfile.End();
 
 				if (direction == NC2Runtime::PathfinderDirectionResult::Deferred)
 				{
@@ -373,7 +419,11 @@ namespace NC2Logic
 
 				if (direction >= 0)
 				{
-					if (!Vehicle_DoNewMapPositionReached(vehicle, false))
+					NRemaster::Rendering::CFramePhaseScope positionProfile(NRemaster::Rendering::EFramePhase::TickVehicleAi);
+					const bool reached = Vehicle_DoNewMapPositionReached(vehicle, false);
+					positionProfile.End();
+
+					if (!reached)
 					{
 						MapMoveable_Pathfinder_Stop(moveable);
 						direction = -3;
@@ -402,16 +452,20 @@ namespace NC2Logic
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Arrived)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickVehicleAi);
 					Vehicle_DoNewMapPositionReached(vehicle, true);
 				}
 				else if (direction == NC2Runtime::PathfinderDirectionResult::Failed)
 				{
+					NRemaster::Rendering::CFramePhaseScope callbackProfile(NRemaster::Rendering::EFramePhase::TickVehicleAi);
 					Vehicle_DoPathfinderFailed(vehicle);
 				}
 			}
 		}
 
+		NRemaster::Rendering::CFramePhaseScope aiProfile(NRemaster::Rendering::EFramePhase::TickVehicleAi);
 		Vehicle_DoUpdateAI(vehicle);
+		aiProfile.End();
 
 		if (Read<std::uint8_t>(moveable, NC2Layout::MapMoveableOffset::AttachedToMapFlag) != 0)
 			Tool_Map_CheckUserInformationAboutEnemies(Read<std::uint32_t>(vehicle, NC2Layout::VehicleOffset::PlayerId), static_cast<std::byte*>(moveable) + NC2Layout::MapMoveableOffset::MapPosition);

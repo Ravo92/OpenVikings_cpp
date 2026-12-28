@@ -319,7 +319,11 @@ namespace NXSys2DApp
 	bool CDisplay::IsSupportedMode(std::uint32_t width, std::uint32_t height, std::uint32_t depth)
 	{
 
-		return width > 0 && height > 0 && width <= 8192 && height <= 8192 && static_cast<std::uint64_t>(width) * height <= 16777216 && depth == 32;
+		// Zooming out doubles both scroll surfaces along each axis. Keep the
+		// doubled dimensions representable by the 16384-wide texture backend.
+		constexpr std::uint32_t maxZoomedDimension = 16384;
+
+		return width > 0 && height > 0 && width <= maxZoomedDimension / 2 && height <= maxZoomedDimension / 2 && depth == 32;
 	}
 
 	// Replaces Windows 0047B9CE..0047C21E; bitmap origin does not affect placement.

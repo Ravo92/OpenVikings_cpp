@@ -23,6 +23,8 @@
 #include "MasterControlProgram.h"
 #include "MasterPropertyManager.h"
 
+#include "RendererFrameProfile.h"
+#include "render/SpriteSubmission.h"
 #include "OriginalStrings.h"
 #include "StringInputHandler.h"
 #include "SwitchIdentifiers.h"
@@ -158,6 +160,7 @@ namespace NC2MainMenuGuiManager
 
 	void CGuiManager::DrawVersionLabel()
 	{
+		NRemaster::Rendering::CFramePhaseScope labelsProfile(NRemaster::Rendering::EFramePhase::GuiLabels);
 		const auto& resources = NC2GuiToolsBase::CGuiBaseDataManager::mStaticVars.resources;
 		const char* suffix = NC2GuiToolsBase::StringTool_GetMainMenuStringPtr(0x1B);
 		const char* version = NC2GuiToolsBase::StringTool_GetMainMenuStringPtr(0x1A);
@@ -167,6 +170,7 @@ namespace NC2MainMenuGuiManager
 
 		auto* bitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
 		const auto& bounds = bitmap->GetRectangle();
+		[[maybe_unused]] const auto labels = NRemaster::Rendering::BeginSpritePass(bitmap, false);
 		const auto color = resources.fontWhitePalette->GetColor(255);
 		const auto y = bounds.height - NXBasics::Font_GetPixelHeight(resources.font08, text) - 1;
 		const auto x = bounds.width - NXBasics::Font_GetPixelWidth(resources.font08, text) - 1;

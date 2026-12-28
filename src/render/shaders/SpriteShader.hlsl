@@ -151,7 +151,7 @@ void CS(uint3 id : SV_DispatchThreadID) {
         if (id.x >= (uint)dirty.z || id.y >= (uint)dirty.w) return;
         position = dirty.xy + int2(id.xy);
     }
-    uint tile = ((uint)position.y / 32 - tiles.y) * tiles.z + (uint)position.x / 32 - tiles.x;
+    uint tile = origin.w != 0 ? id.x / 32 : ((uint)position.y / 32 - tiles.y) * tiles.z + (uint)position.x / 32 - tiles.x;
     uint2 range = ranges[(uint)origin.z + tile];
     if (range.y == 0) return;
     uint result = target[position + origin.xy];
@@ -163,6 +163,103 @@ void CS(uint3 id : SV_DispatchThreadID) {
     }
     target[position + origin.xy] = result;
 }
+// A compact span fits one bit per command. Build a mask for the local
+// 16x16 tile without a second dispatch or a CPU-built tile list.
+groupshared uint tileMask;
+[numthreads(16, 16, 1)]
+void CSBinned(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex) {
+    int2 base = dirty.xy + int2(group.xy) * 16;
+    int2 position = base + int2(local.xy);
+    uint first = tiles.x;
+    uint count = tiles.y;
+    uint mask = 1u;
+    if (count > 1u) {
+        if (lane == 0) tileMask = 0;
+        GroupMemoryBarrierWithGroupSync();
+        if (lane < count) {
+            int4 rect = commands[first + lane].clipped;
+            if (all(rect.xy < base + 16) && all(rect.xy + rect.zw > base))
+                InterlockedOr(tileMask, 1u << lane);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        mask = tileMask;
+    }
+    if (!mask || any(position >= dirty.xy + dirty.zw)) return;
+    uint result = target[position + origin.xy];
+    // Atomic insertion order is irrelevant. Consume in original draw order.
+    while (mask != 0) {
+        DrawCommand command = commands[first + firstbitlow(mask)];
+        int2 relative = position - command.clipped.xy;
+        if (all(relative >= 0) && all(relative < command.clipped.zw))
+            result = compose(result, position, command);
+        mask &= mask - 1u;
+    }
+    target[position + origin.xy] = result;
+}
+
+// A 64x64 CPU cell supplies a conservative candidate list. Each 16x16
+// group filters that list in ordered pages, without a limit on span length.
+// Border threads participate in every barrier even outside the dirty area.
+groupshared uint pageMask[8];
+[numthreads(16, 16, 1)]
+void CSCoarse(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex) {
+    uint cell = (group.y / 4) * tiles.z + group.x / 4;
+    uint2 range = ranges[(uint)origin.z + cell];
+    int2 base = int2(tiles.xy * 64 + group.xy * 16);
+    [branch] if (origin.w != 0) {
+        uint2 cellOrigin = ranges[(uint)origin.w - 1 + cell];
+        base = int2(cellOrigin + (group.xy % 4) * 16);
+    }
+    int2 position = base + int2(local.xy);
+    bool inside = all(position >= dirty.xy) && all(position < dirty.xy + dirty.zw);
+    uint result = 0;
+    bool touched = false;
+    bool loaded = false;
+    // Tiny lists are cheaper to test directly. The choice is uniform across
+    // the group, including border lanes that cannot address the target.
+    bool direct = range.y <= 4u;
+
+    for (uint page = 0; page < range.y; page += 256) {
+        uint count = min(256u, range.y - page);
+        [branch] if (!direct) {
+            if (lane < 8) pageMask[lane] = 0;
+            GroupMemoryBarrierWithGroupSync();
+            if (lane < count) {
+                uint draw = indices[range.x + page + lane];
+                int4 rect = commands[draw].clipped;
+                if (all(rect.xy < base + 16) && all(rect.xy + rect.zw > base))
+                    InterlockedOr(pageMask[lane / 32], 1u << (lane % 32));
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+
+        if (inside) {
+            for (uint word = 0; word < (count + 31) / 32; ++word) {
+                uint mask;
+                [branch] if (direct) mask = (1u << count) - 1u;
+                else mask = pageMask[word];
+                [branch] if (mask != 0 && !loaded) {
+                    result = target[position + origin.xy];
+                    loaded = true;
+                }
+                while (mask != 0) {
+                    uint offset = page + word * 32 + firstbitlow(mask);
+                    DrawCommand command = commands[indices[range.x + offset]];
+                    int2 relative = position - command.clipped.xy;
+                    if (all(relative >= 0) && all(relative < command.clipped.zw)) {
+                        result = compose(result, position, command);
+                        touched = true;
+                    }
+                    mask &= mask - 1u;
+                }
+            }
+        }
+        if (range.y - page <= 256u) break;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (touched) target[position + origin.xy] = result;
+}
+
 // Windows 0049827D copies from the same column at a nonnegative byte offset.
 // A zero offset is an identity copy. Process rows in ascending order so each
 // read sees the value from before this command, even when the regions overlap.
@@ -183,11 +280,86 @@ void displace(int x, int first, int end, DrawCommand command) {
 void CSMatrix(uint3 id : SV_DispatchThreadID) {
     if (id.x >= (uint)dirty.z) return;
     int x = dirty.x + (int)id.x;
+    // Dense columns test the contiguous command span directly on the GPU.
+    [branch] if (tiles.z == 0) {
+        for (uint j = 0; j < tiles.y; ++j) {
+            DrawCommand command = commands[tiles.x + j];
+            if (x >= command.clipped.x && x < command.clipped.x + command.clipped.z)
+                displace(x, command.clipped.y, command.clipped.y + command.clipped.w, command);
+        }
+        return;
+    }
     uint column = (uint)x / 32 - tiles.x;
     uint2 range = ranges[(uint)origin.z + column];
     for (uint i = 0; i < range.y; ++i) {
         DrawCommand command = commands[indices[range.x + i]];
         if (x >= command.clipped.x && x < command.clipped.x + command.clipped.z)
             displace(x, command.clipped.y, command.clipped.y + command.clipped.w, command);
+    }
+}
+
+// Each group owns four complete columns. The CPU restricts the write
+// interval to 1024 rows, so the strip uses 16 KiB of group memory.
+// A displacement below the strip reads an unchanged texel in the same column.
+groupshared uint strip[4 * 1024];
+[numthreads(4, 64, 1)]
+void CSFused(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
+    int left = (dirty.x & ~3) + int(group.x) * 4;
+    int x = left + int(lane.x);
+    uint column = uint(left) / 32u - tiles.x;
+    uint2 list = ranges[(uint)origin.z + column];
+    if (!list.y) return;
+
+    bool valid = x >= dirty.x && x < dirty.x + dirty.z;
+    int bottom = dirty.y + dirty.w;
+    for (int row = int(lane.y); row < dirty.w; row += 64) {
+        if (valid) strip[row * 4 + lane.x] = target[int2(x, dirty.y + row) + origin.xy];
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // All lanes walk the same list and reach the same barriers. Only
+    // tests based on the group origin may skip an entire command.
+    for (uint i = 0; i < list.y; ++i) {
+        DrawCommand draw = commands[indices[list.x + i]];
+        int right = draw.clipped.x + draw.clipped.z;
+        if (left >= right || left + 4 <= draw.clipped.x) continue;
+        bool covered = x >= draw.clipped.x && x < right;
+        if (draw.options.x == 8u) {
+            // 0049827D reads forward in Y. Snapshot each stripe before
+            // writing it, then advance only toward as-yet untouched rows.
+            for (int start = 0; start < draw.clipped.w; start += 64) {
+                int row = start + int(lane.y);
+                int y = draw.clipped.y + row;
+                bool copy = false;
+                uint value = 0;
+                if (covered && row < draw.clipped.w) {
+                    uint offset = draw.offsets.x + (y - draw.placed.y) * draw.placed.z + x - draw.placed.x;
+                    uint pixel = image[offset].value;
+                    int source = y + int(pixel & 255u);
+                    copy = (pixel & 65536u) != 0 && source != y && source < int(tiles.w);
+                    [branch] if (copy) {
+                        [branch] if (source < bottom) value = strip[(source - dirty.y) * 4 + lane.x];
+                        else value = target[int2(x, source) + origin.xy];
+                    }
+                }
+                GroupMemoryBarrierWithGroupSync();
+                if (copy) strip[(y - dirty.y) * 4 + lane.x] = value;
+                GroupMemoryBarrierWithGroupSync();
+            }
+        } else {
+            if (covered) {
+                for (int row = int(lane.y); row < draw.clipped.w; row += 64) {
+                    int y = draw.clipped.y + row;
+                    uint pos = (y - dirty.y) * 4 + lane.x;
+                    strip[pos] = compose(strip[pos], int2(x, y), draw);
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+
+    if (valid) {
+        for (int row = int(lane.y); row < dirty.w; row += 64)
+            target[int2(x, dirty.y + row) + origin.xy] = strip[row * 4 + lane.x];
     }
 }

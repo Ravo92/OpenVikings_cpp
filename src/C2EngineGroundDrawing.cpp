@@ -1,4 +1,5 @@
 #include "C2EngineDisplayAccess.h"
+#include "C2EngineGroundCache.h"
 #include "C2EngineLandscapeDrawing.h"
 #include "C2EngineTerrainData.h"
 #include "C2GameMapAccess.h"
@@ -9,6 +10,7 @@
 #include "GouraudShader.h"
 #include "render/TerrainSubmission.h"
 #include "RendererFrameProfile.h"
+#include "RemasterLog.h"
 #include "XBitmap.h"
 #include "XNumericConstants.h"
 #include "XPalette.h"
@@ -76,6 +78,7 @@ namespace NC2E2
 		{
 			I x, y, brightness;
 			U color;
+			U lightMask = 0;
 		};
 
 		SCorner Midpoint(const SCorner& a, const SCorner& b)
@@ -115,8 +118,9 @@ namespace NC2E2
 		}
 	}
 
-	// Original function: FUN_0047ccdd.
-	I Display_l_DE_Hightlighting_GetMapBrightness(void* display, const void* packedPoint)
+	// Original function: FUN_0047ccdd. Preserve the resolved value for the
+	// software path and replay. Capture the raw inputs during the same reads.
+	I Display_l_DE_Hightlighting_GetMapBrightness(void* display, const void* packedPoint, U* light)
 	{
 		std::int16_t micro[2];
 
@@ -125,7 +129,12 @@ namespace NC2E2
 			NC2Logic::MapMigPoint_ConstructFromMag(micro, packedPoint, false);
 
 			if (!NC2Logic::GameMap_Exploration_HasBeenSeenOnce(Read<U>(display, NC2Layout::EngineDisplayOffset::PlayerId), micro))
+			{
+				if (light)
+					*light |= 0x100u;
+
 				return 0;
+			}
 		}
 
 		const auto* macro = EngineMap_GetConstMapMacroPointPtr(packedPoint);
@@ -139,7 +148,12 @@ namespace NC2E2
 			const auto* engineMicro = EngineMap_GetConstMapMicroPointPtr(micro);
 
 			if (engineMicro == nullptr)
+			{
+				if (light)
+					*light |= 0x100u;
+
 				return 0;
+			}
 
 			const I brightness = Read<std::uint8_t>(macro, NC2Layout::EngineMapMacroPointOffset::Brightness);
 
@@ -147,6 +161,9 @@ namespace NC2E2
 				return 0;
 
 			const auto flags = Read<std::uint8_t>(engineMicro, NC2Layout::EngineMapMicroPointOffset::Flags);
+
+			if (light)
+				*light |= (flags & 3u) << 9;
 
 			if ((flags & 1) == 0)
 				return brightness;
@@ -158,11 +175,11 @@ namespace NC2E2
 	}
 
 	// Original function: FUN_0047cda2.
-	I Display_l_DE_Hightlighting_GetMapBrightness(void* display, U x, U y)
+	I Display_l_DE_Hightlighting_GetMapBrightness(void* display, U x, U y, U* light)
 	{
 		const std::int16_t point[2] = { static_cast<std::int16_t>(x), static_cast<std::int16_t>(y) };
 
-		return Display_l_DE_Hightlighting_GetMapBrightness(display, point);
+		return Display_l_DE_Hightlighting_GetMapBrightness(display, point, light);
 	}
 
 	// Original function: FUN_0049341c.
@@ -269,7 +286,7 @@ namespace NC2E2
 	}
 
 	// Original function: FUN_00491ea8.
-	bool Display_l_DE_DrawSingleQuadrangle_MigMag(void* display, const void* packedPoint, NXBasics::CBitmap* bitmap, NXBasics::SPoint position)
+	bool Display_l_DE_DrawSingleQuadrangle_MigMag(void* display, const void* packedPoint, NXBasics::CBitmap* bitmap, NXBasics::SPoint position, SGroundPass& pass)
 	{
 		const auto* macro = EngineMap_GetConstMapMacroPointPtr(packedPoint);
 		const U x = Read<std::uint16_t>(packedPoint, NC2Layout::MapCoordinatePairOffset::X), y = Read<std::uint16_t>(packedPoint, NC2Layout::MapCoordinatePairOffset::Y);
@@ -277,11 +294,30 @@ namespace NC2E2
 		const auto* mapMacro = NC2Logic::GameMap_GetConstMapMacroPointPtr(static_cast<std::int16_t>(x), static_cast<std::int16_t>(y));
 		const I h0 = mapMacro != nullptr ? Read<std::uint8_t>(mapMacro, NC2Layout::MapMacroPointOffset::Height) : 0;
 		const I h1 = Ground_GetMacroHeight(east, y);
-		const I b0 = Display_l_DE_Hightlighting_GetMapBrightness(display, x, y), b1 = Display_l_DE_Hightlighting_GetMapBrightness(display, east, y);
+		const bool natural = pass.layer == EGroundLayer::Base;
+		const bool masked = pass.layer == EGroundLayer::Lighting || pass.layer == EGroundLayer::Overlays || pass.layer == EGroundLayer::OverlayPatch;
+		U lights[4]{ };
+		const auto brightness = [&](U column, U row, unsigned index)
+		{
+			if (natural || masked)
+			{
+				const std::int16_t point[2]{ static_cast<std::int16_t>(column), static_cast<std::int16_t>(row) };
+				const auto* vertex = EngineMap_GetConstMapMacroPointPtr(point);
+				const U value = vertex ? Read<std::uint8_t>(vertex, NC2Layout::EngineMapMacroPointOffset::Brightness) : 0;
+
+				if (natural)
+					return static_cast<I>(value);
+
+				lights[index] = 0x10000u | value;
+			}
+
+			return Display_l_DE_Hightlighting_GetMapBrightness(display, column, row, masked ? &lights[index] : nullptr);
+		};
+		const I b0 = brightness(x, y, 0), b1 = brightness(east, y, 1);
 		const auto* colorMacro = EngineMap_GetConstMapMacroPointPtr(packedPoint);
 		const U c0 = colorMacro != nullptr ? Read<std::uint8_t>(colorMacro, NC2Layout::EngineMapMacroPointOffset::VertexColorIndex) : 0, c1 = Ground_GetMacroVertexColor(east, y);
 		const I h2 = Ground_GetMacroHeight(left, bottom), h3 = Ground_GetMacroHeight(right, bottom);
-		const I b2 = Display_l_DE_Hightlighting_GetMapBrightness(display, left, bottom), b3 = Display_l_DE_Hightlighting_GetMapBrightness(display, right, bottom);
+		const I b2 = brightness(left, bottom, 2), b3 = brightness(right, bottom, 3);
 		const U c2 = Ground_GetMacroVertexColor(left, bottom), c3 = Ground_GetMacroVertexColor(right, bottom);
 		const I baseX = Sub(position.x, Fixed(Read<I>(display, NC2Layout::DisplayDescriptionOffset::MicroHalfHorizontalPixels))), scale = Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHeightFixed);
 		const I baseY = Sub(position.y, Mul(scale, h0)), spacing = Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroVerticalFixed), horizontal = Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalFixed), parity = Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHalfHorizontalFixed);
@@ -290,9 +326,60 @@ namespace NC2E2
 		SCorner lowerLeft{ Round(baseX), Round(Add(Add(baseY, Mul(Sub(h0, h2), scale)), spacing)), b2, c2 };
 		SCorner lowerRight{ Round(Add(baseX, horizontal)), Round(Add(Add(baseY, Mul(Sub(h0, h3), scale)), spacing)), b3, c3 };
 
-		if (eastCorner.x < 0 || (std::max)({ origin.y, eastCorner.y, lowerLeft.y, lowerRight.y }) < 0 || lowerLeft.x >= bitmap->GetRectangle().width || (std::min)({ origin.y, eastCorner.y, lowerLeft.y, lowerRight.y }) >= bitmap->GetRectangle().height)
+		const I top = (std::min)({ origin.y, eastCorner.y, lowerLeft.y, lowerRight.y });
+		const I bottomY = (std::max)({ origin.y, eastCorner.y, lowerLeft.y, lowerRight.y });
+
+		if (eastCorner.x < 0 || bottomY < 0 || lowerLeft.x >= bitmap->GetRectangle().width || top >= bitmap->GetRectangle().height)
 			return false;
 
+		if (natural)
+			pass.quadHeight = (std::max)(pass.quadHeight, bottomY - top);
+
+		// The patch includes a guard to preserve the original interpolation
+		// origin. Only triangles touching the published interior can affect it.
+
+		if (pass.layer == EGroundLayer::OverlayPatch && (eastCorner.x <= pass.patch.x || bottomY <= pass.patch.y))
+			return false;
+
+		const bool overlay = (Read<std::uint8_t>(macro, NC2Layout::EngineMapMacroPointOffset::Flags) & 3u) != 0;
+
+		if (overlay)
+		{
+			pass.hasOverlays = true;
+			pass.overlayHeight = (std::max)(pass.overlayHeight, bottomY - top);
+		}
+
+		if (masked)
+		{
+			origin.lightMask = lights[0];
+			eastCorner.lightMask = lights[1];
+			lowerLeft.lightMask = lights[2];
+			lowerRight.lightMask = lights[3];
+			const bool changed = (origin.lightMask & 255) != U(b0) || (eastCorner.lightMask & 255) != U(b1) || (lowerLeft.lightMask & 255) != U(b2) || (lowerRight.lightMask & 255) != U(b3);
+			const bool affected = pass.layer == EGroundLayer::Lighting ? changed : overlay;
+
+			// A later quad can cover an earlier transition on steep terrain.
+			// Replay intersecting successors in order, including their opaque base.
+			// The rasterizer excludes the right and bottom endpoints.
+			const NXBasics::SRectangle bounds{ lowerLeft.x, top, eastCorner.x - lowerLeft.x, bottomY - top };
+
+			if (!affected && (!pass.drawn || !pass.changed.IsTouching(bounds)))
+				return false;
+
+			if (pass.drawn)
+			{
+				pass.changed.CombineWith(bounds);
+			}
+			else
+			{
+				pass.changed = bounds;
+			}
+
+			pass.hasMask |= changed;
+			pass.masked += changed;
+		}
+
+		++pass.drawn;
 		const bool visibleA = Add(Add(b2, b3), b0) / 3 != 0, visibleB = Add(Add(b3, b1), b0) / 3 != 0;
 		auto& shader = *Read<Shader*>(display, NC2Layout::EngineDisplayOffset::GouraudShader);
 		shader.bitmap = bitmap;
@@ -303,6 +390,7 @@ namespace NC2E2
 		for (unsigned triangle = 0; triangle != 2; ++triangle)
 		{
 			const auto& corners = triangles[triangle];
+			const NRemaster::Rendering::STerrainLightMask lightMask(corners[0].lightMask, corners[1].lightMask, corners[2].lightMask);
 			const auto& pattern = patterns[visible[triangle] ? Read<std::uint16_t>(macro, triangle * NC2Layout::RecordSize::EnginePatternId) : gStaticPatternStorage.borderIds[0]];
 			AssignTexture(shader, pattern.textureId);
 			const I* coordinates = triangle == 0 ? pattern.coordinatesA : pattern.coordinatesB;
@@ -356,6 +444,10 @@ namespace NC2E2
 			}
 		}
 
+		if (natural || pass.layer == EGroundLayer::Lighting || !overlay)
+			return true;
+
+		++pass.overlays;
 		const auto drawOverlay = [&](bool a, const SCorner& p, U mp, const SCorner& q, U mq, const SCorner& r, U mr)
 		{
 			Display_l_DE_DrawSingleQuadrangle_DrawOverlayPattern(display, bitmap, a, p.x, p.y, p.brightness, mp, q.x, q.y, q.brightness, mq, r.x, r.y, r.brightness, mr);
@@ -407,11 +499,12 @@ namespace NC2E2
 	}
 
 	// Original function: FUN_00491de2.
-	void Display_l_DE_DrawQuadrangleField_MigMag(void* display, const std::int16_t* rectangle, NXBasics::CBitmap* bitmap, const I* pixelPoint)
+	void Display_l_DE_DrawQuadrangleField_MigMag(void* display, const std::int16_t* rectangle, NXBasics::CBitmap* bitmap, const I* pixelPoint, SGroundPass& pass)
 	{
 		const NRemaster::Rendering::CFramePhaseScope profile(NRemaster::Rendering::EFramePhase::Terrain);
 		// Submit terrain in order before the following landscape draws.
-		[[maybe_unused]] const auto terrainPass = NRemaster::Rendering::BeginTerrainPass(bitmap);
+		static constexpr const char* layers[]{ "original", "base", "lighting", "overlays", "edge", "overlay_patch" };
+		[[maybe_unused]] const auto terrainPass = NRemaster::Rendering::BeginTerrainPass(bitmap, pass.profileLayer ? pass.profileLayer : layers[static_cast<unsigned>(pass.layer)]);
 		std::int16_t point[2]{ };
 
 		for (I row = 0; row < rectangle[3]; ++row)
@@ -425,9 +518,21 @@ namespace NC2E2
 			{
 				point[0] = static_cast<std::int16_t>(rectangle[0] + column);
 				NC2Logic::MapMagPoint_ValidateXPosition(point);
-				Display_l_DE_DrawSingleQuadrangle_MigMag(display, point, bitmap, { Add(Add(Mul(Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalFixed), column), pixelPoint[0]), parity), y });
+				Display_l_DE_DrawSingleQuadrangle_MigMag(display, point, bitmap, { Add(Add(Mul(Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalFixed), column), pixelPoint[0]), parity), y }, pass);
 			}
 		}
+	}
+
+	void Display_RenderGroundLayer(void* display, int worldX, int worldY, NXBasics::CBitmap* bitmap, SGroundPass& pass)
+	{
+		std::int16_t rectangle[4]{ };
+		rectangle[1] = static_cast<std::int16_t>(Fixed(worldY) / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroVerticalFixed));
+		rectangle[0] = static_cast<std::int16_t>(Fixed(Add(Mul(rectangle[1] & 1, Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHalfHorizontalPixels)), worldX)) / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalFixed) - 2);
+		I pixelPoint[2] = { Sub(Mul(rectangle[0], Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalFixed)), Fixed(worldX)), Sub(Mul(rectangle[1], Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroVerticalFixed)), Fixed(worldY)) };
+		NC2Logic::MapMagPoint_ValidateXPosition(rectangle);
+		rectangle[2] = static_cast<std::int16_t>(bitmap->GetRectangle().width / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalPixels) + 5);
+		rectangle[3] = static_cast<std::int16_t>(bitmap->GetRectangle().height / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroVerticalPixels) + 20);
+		Display_l_DE_DrawQuadrangleField_MigMag(display, rectangle, bitmap, pixelPoint, pass);
 	}
 
 	// Original function: FUN_00491c12.
@@ -442,14 +547,19 @@ namespace NC2E2
 		*reinterpret_cast<std::uint8_t*>(&Read<Shader*>(display, NC2Layout::EngineDisplayOffset::GouraudShader)->flags) = 0;
 		worldX = Wrap(worldX, Read<I>(display, NC2Layout::DisplayDescriptionOffset::WorldWidthPixels));
 		worldY = Wrap(worldY, Read<I>(display, NC2Layout::DisplayDescriptionOffset::WorldHeightPixels));
+
+		if (!Display_DrawCachedGround(display, worldX, worldY, bitmap))
+		{
+			SGroundPass original;
+			Display_RenderGroundLayer(display, worldX, worldY, bitmap, original);
+		}
+		else
+		{
+			Read<Shader*>(display, NC2Layout::EngineDisplayOffset::GouraudShader)->bitmap = bitmap;
+		}
+
 		std::int16_t rectangle[4]{ };
-		rectangle[1] = static_cast<std::int16_t>(Fixed(worldY) / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroVerticalFixed));
-		rectangle[0] = static_cast<std::int16_t>(Fixed(Add(Mul(rectangle[1] & 1, Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHalfHorizontalPixels)), worldX)) / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalFixed) - 2);
-		I pixelPoint[2] = { Sub(Mul(rectangle[0], Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalFixed)), Fixed(worldX)), Sub(Mul(rectangle[1], Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroVerticalFixed)), Fixed(worldY)) };
-		NC2Logic::MapMagPoint_ValidateXPosition(rectangle);
-		rectangle[2] = static_cast<std::int16_t>(bitmap->GetRectangle().width / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroHorizontalPixels) + 5);
-		rectangle[3] = static_cast<std::int16_t>(bitmap->GetRectangle().height / Read<I>(display, NC2Layout::DisplayDescriptionOffset::MacroVerticalPixels) + 20);
-		Display_l_DE_DrawQuadrangleField_MigMag(display, rectangle, bitmap, pixelPoint);
+		I pixelPoint[2]{ };
 
 		if ((Read<std::uint8_t>(display, NC2Layout::EngineDisplayOffset::DrawFlags) & 1) == 0)
 		{

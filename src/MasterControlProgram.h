@@ -167,6 +167,7 @@ namespace NMasterControlProgram
 
 		// Original function: FUN_0040272c
 		void ProgressBar_PrintToScreen();
+		void PrepareLoadedTerrain(const char* stage);
 
 		// Original function: FUN_00402773
 		bool System_ProgramState_TitleScreen_StartUp();

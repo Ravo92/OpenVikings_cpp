@@ -8,6 +8,7 @@
 #include "MainMenuGuiManager.h"
 #include "MasterControlProgram.h"
 #include "MasterPropertyManager.h"
+#include "RendererFrameProfile.h"
 #include "X2DApplication.h"
 #include "XCrtFileAccess.h"
 #include "XGuiDesktop.h"
@@ -121,9 +122,15 @@ namespace NMasterControlProgram
 			l_MainMenu_Misc_GameMap_LoadRandomMap();
 		}
 
+		NRemaster::Rendering::CFramePhaseScope gameLogicProfile(NRemaster::Rendering::EFramePhase::GameLogic);
 		NC2Logic::Logic_EntryPoint_GameTime_Update();
-		NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr->System_UpdateGui();
+		gameLogicProfile.End();
 
+		NRemaster::Rendering::CFramePhaseScope guiProfile(NRemaster::Rendering::EFramePhase::Gui);
+		NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr->System_UpdateGui();
+		guiProfile.End();
+
+		NRemaster::Rendering::CFramePhaseScope frameCaptureProfile(NRemaster::Rendering::EFramePhase::FrameCapture);
 		auto* displayBitmap = NXBaseGui::CDesktop::sTheObjectPtr->GetDisplayBitmap();
 
 		NXSys2DApp::CApplication::sTheObjectPtr->BitmapToScreen(static_cast<NXBasics::CBitmap*>(displayBitmap), 0, 0);
@@ -147,6 +154,7 @@ namespace NMasterControlProgram
 
 		NC2Logic::GameIO_Cleanmap_Load(mapRoot, true, true, false);
 		NC2MainMenuGuiManager::CGuiManager::sTheObjectPtr->EngineWorldDisplayGuiElement_CenterDisplay();
+		PrepareLoadedTerrain(mProgramState == TProgramState::MainMenuStartUp ? "menu_load" : "menu_rotation");
 		mMainMenuLastMapChangeTick = NRemaster::Platform::Milliseconds();
 	}
 }

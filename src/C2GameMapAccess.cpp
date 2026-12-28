@@ -133,6 +133,7 @@ namespace NC2Logic
 	// Original instruction range: 004233AE-004233E6 in FUN_0042329f.
 	void GameMap_ReleaseMapBuffers()
 	{
+		GameMap_Exploration_SetFullyExploredPlayers(0);
 		const auto releaseBuffer = [](std::size_t offset)
 		{
 			void* buffer;
@@ -164,6 +165,7 @@ namespace NC2Logic
 			return result;
 		};
 
+		GameMap_Exploration_SetFullyExploredPlayers(0);
 		std::memset(gGameMapStaticStorage, 0, sizeof(gGameMapStaticStorage));
 
 		// The continent count precedes the 250 serialized 16-byte continent records.

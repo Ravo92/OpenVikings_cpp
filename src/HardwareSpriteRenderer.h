@@ -10,6 +10,7 @@ struct ID3D11ShaderResourceView;
 namespace NRemaster::Rendering
 {
 	class CBitmapRenderer;
+	struct SPresentProfile;
 
 	class CSpriteRenderer
 	{
@@ -40,6 +41,7 @@ namespace NRemaster::Rendering
 		ID3D11ShaderResourceView* GetBitmapImage(NXBasics::CBitmap* bitmap, bool allowHud);
 		void Flush(const char* reason = "explicit");
 		void FinishPass();
+		void FinishPresentedFrame(SPresentProfile& profile) noexcept;
 		bool DefersHudBatch() const;
 		void Invalidate(const void* manager);
 		void LogShadeFallback(const void* manager, std::uint32_t id, NXBasics::CBitmap* bitmap, std::int32_t x, std::int32_t y, NXBasics::CPalette* palette, std::uint32_t factor);

@@ -16,6 +16,8 @@
 #include "gPresentationShaderHudPS.h"
 #include "gPackedPresentationShaderPS.h"
 #include <dxgi1_5.h>
+#include <wrl/client.h>
+#include <vector>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -207,6 +209,158 @@ namespace NXSys2DApp
 		bool hardwareDevice = false;
 		ID3D11Device* device = nullptr;
 		ID3D11DeviceContext* context = nullptr;
+
+		struct SMarker
+		{
+			Microsoft::WRL::ComPtr<ID3D11Query> query;
+			std::chrono::steady_clock::time_point submitted;
+			std::uint64_t serial = 0;
+			std::uint64_t frame = 0;
+		};
+
+		std::vector<SMarker> markers;
+		std::uint64_t markerSerial = 0;
+		bool profilePresent = false;
+
+		void ResetMarkers()
+		{
+			markers.clear();
+			markerSerial = 0;
+		}
+
+		void DisableMarkers(HRESULT status)
+		{
+			profilePresent = false;
+			ResetMarkers();
+			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "present_probe_unavailable", "revision=47 HRESULT=0x%08X", static_cast<unsigned>(status));
+		}
+
+		// Count earlier frames only. The current frame has its own ready flags.
+		// Keep every outstanding marker until completion, even across a long Present.
+		void PollMarkers(int& previous, int& current, int& pending, double& oldest, std::uint64_t& oldestFrame)
+		{
+			const auto now = std::chrono::steady_clock::now();
+			previous = markerSerial > 1 ? 1 : -1;
+			current = 1;
+			pending = 0;
+			oldest = 0;
+
+			for (auto& marker : markers)
+			{
+				if (!marker.serial)
+					continue;
+
+				const auto result = context->GetData(marker.query.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+
+				if (FAILED(result))
+				{
+					previous = current = pending = -1;
+					oldest = -1;
+					oldestFrame = 0;
+					DisableMarkers(result);
+
+					return;
+				}
+
+				if (result == S_OK)
+				{
+					marker.serial = 0;
+					continue;
+				}
+
+				if (marker.serial == markerSerial)
+				{
+					current = 0;
+					continue;
+				}
+
+				if (marker.serial == markerSerial - 1)
+					previous = 0;
+
+				++pending;
+				const auto age = std::chrono::duration<double, std::milli>(now - marker.submitted).count();
+
+				if (age > oldest)
+				{
+					oldest = age;
+					oldestFrame = marker.frame;
+				}
+			}
+		}
+
+		void BeginProbe(NRemaster::Rendering::SPresentProfile& profile)
+		{
+			if (!profilePresent)
+				return;
+
+			NRemaster::Rendering::CFramePhaseScope probe(NRemaster::Rendering::EFramePhase::PresentProbe);
+			auto slot = std::find_if(markers.begin(), markers.end(), [](const SMarker& marker)
+			                         {
+
+				                         return !marker.serial;
+			                         });
+
+			if (slot == markers.end())
+			{
+				try
+				{
+					markers.emplace_back();
+				}
+				catch (const std::bad_alloc&)
+				{
+					DisableMarkers(E_OUTOFMEMORY);
+
+					return;
+				}
+
+				slot = markers.end() - 1;
+				const D3D11_QUERY_DESC query{ D3D11_QUERY_EVENT, 0 };
+				const auto status = device->CreateQuery(&query, slot->query.GetAddressOf());
+
+				if (FAILED(status))
+				{
+					DisableMarkers(status);
+
+					return;
+				}
+			}
+
+			DXGI_FRAME_STATISTICS stats{ };
+
+			if (swapChain->GetFrameStatistics(&stats) == S_OK)
+				profile.displayedBefore = stats.PresentCount;
+
+			profile.marker = ++markerSerial;
+			slot->serial = markerSerial;
+			slot->frame = NRemaster::Rendering::CurrentProfileFrame();
+			slot->submitted = std::chrono::steady_clock::now();
+			context->End(slot->query.Get());
+			PollMarkers(profile.previousBefore, profile.currentBefore, profile.pendingBefore, profile.oldestBefore, profile.oldestFrameBefore);
+		}
+
+		void EndProbe(NRemaster::Rendering::SPresentProfile& profile)
+		{
+			if (!profilePresent)
+			{
+
+				return;
+			}
+
+			NRemaster::Rendering::CFramePhaseScope probe(NRemaster::Rendering::EFramePhase::PresentProbe);
+			PollMarkers(profile.previousAfter, profile.currentAfter, profile.pendingAfter, profile.oldestAfter, profile.oldestFrameAfter);
+			UINT last = 0;
+
+			if (swapChain->GetLastPresentCount(&last) == S_OK)
+				profile.presentId = last;
+
+			DXGI_FRAME_STATISTICS stats{ };
+			const auto result = swapChain->GetFrameStatistics(&stats);
+			profile.statisticsStatus = static_cast<std::uint32_t>(result);
+
+			if (result == S_OK)
+				profile.displayedAfter = stats.PresentCount;
+		}
+
 		IDXGISwapChain1* swapChain = nullptr;
 		UINT swapChainFlags = 0;
 		bool vsync = true;
@@ -238,6 +392,7 @@ namespace NXSys2DApp
 
 		void ResetPresentationSamples()
 		{
+			ResetMarkers();
 			diagnosticWindowStart = 0;
 			diagnosticFrames = 0;
 			diagnosticHardwareFrames = 0;
@@ -286,7 +441,7 @@ namespace NXSys2DApp
 
 		const bool profileFrames = properties != nullptr && properties->Property_GetIntegerValue("gfx_frame_profile") != 0;
 		NRemaster::Rendering::EnableFrameProfile(profileFrames);
-		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=38 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
+		NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "frame_profile_status", "revision=47 enabled=%u verify=%u overlay=%u vsync=%u%s", static_cast<unsigned>(profileFrames), static_cast<unsigned>(graphics.verifyRenderInfo), static_cast<unsigned>(graphics.showRenderInfo), static_cast<unsigned>(graphics.vsync), profileFrames ? "" : " enable_with=-gfx_frame_profile:1");
 
 		constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 		HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &graphics.device, nullptr, &graphics.context);
@@ -305,6 +460,8 @@ namespace NXSys2DApp
 
 		if (NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
 			NRemaster::Logging::Event(NRemaster::Logging::ECategory::Renderer, "device_ready", "feature_level=0x%X", static_cast<unsigned>(graphics.device->GetFeatureLevel()));
+
+		graphics.profilePresent = profileFrames && NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer);
 
 		IDXGIDevice* dxgiDevice = nullptr;
 		IDXGIAdapter* adapter = nullptr;
@@ -420,6 +577,7 @@ namespace NXSys2DApp
 
 		graphics.packedWorld.Reset();
 		graphics.packedHud.Reset();
+		graphics.ResetMarkers();
 		Release(graphics.packedShader);
 		Release(graphics.linearSampler);
 		Release(graphics.pointSampler);
@@ -550,6 +708,8 @@ namespace NXSys2DApp
 		graphics.context->OMSetRenderTargets(0, nullptr, nullptr);
 		Release(graphics.target);
 
+		graphics.ResetMarkers();
+
 		if (!CheckGraphics(graphics.swapChain->ResizeBuffers(0, client.right, client.bottom, DXGI_FORMAT_UNKNOWN, graphics.swapChainFlags)))
 			return false;
 
@@ -584,6 +744,9 @@ namespace NXSys2DApp
 			return false;
 
 		NRemaster::Rendering::ResetFrameProfile();
+
+		if (mGraphics)
+			mGraphics->ResetMarkers();
 
 		return mGraphics == nullptr || CreateFrameTexture();
 	}
@@ -795,13 +958,26 @@ namespace NXSys2DApp
 		if (graphics.showRenderInfo)
 			DrawRenderInfo(area, hardwareWorld, showHud, hudImage != nullptr);
 
+		const UINT presentFlags = !graphics.vsync && (graphics.swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
 		presentationSetupProfile.End();
 
+		NRemaster::Rendering::SPresentProfile present;
+		graphics.BeginProbe(present);
 		NRemaster::Rendering::CFramePhaseScope presentProfile(NRemaster::Rendering::EFramePhase::Present);
-		const UINT presentFlags = !graphics.vsync && (graphics.swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
 		const HRESULT result = graphics.swapChain->Present(graphics.vsync ? 1u : 0u, presentFlags);
 		presentProfile.End();
-		NRemaster::Rendering::LogFrameProfile(mWidth, mHeight, hardwareWorld, hudImage != nullptr, mVideoActive, graphics.verifyRenderInfo, graphics.vsync, static_cast<std::uint32_t>(result));
+		graphics.EndProbe(present);
+
+		if (graphics.terrain && graphics.profilePresent)
+		{
+			NRemaster::Rendering::CFramePhaseScope probe(NRemaster::Rendering::EFramePhase::PresentProbe);
+			graphics.terrain->PollTimings();
+		}
+
+		if (graphics.sprites)
+			graphics.sprites->FinishPresentedFrame(present);
+
+		NRemaster::Rendering::LogFrameProfile(mWidth, mHeight, hardwareWorld, hudImage != nullptr, mVideoActive, graphics.verifyRenderInfo, graphics.vsync, static_cast<std::uint32_t>(result), present);
 
 		if (NRemaster::Logging::Enabled(NRemaster::Logging::ECategory::Renderer))
 		{

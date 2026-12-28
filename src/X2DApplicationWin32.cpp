@@ -1,4 +1,5 @@
 #include "X2DApplication.h"
+#include "RendererFrameProfile.h"
 #include "XMKeyManager.h"
 #include "XMMouseManager.h"
 #include "XMMessageDialogs.h"
@@ -150,6 +151,7 @@ namespace NXSys2DApp
 	// Original function: FUN_004799d8
 	bool CApplication::DoMessages()
 	{
+		NRemaster::Rendering::CFramePhaseScope messagesProfile(NRemaster::Rendering::EFramePhase::Messages);
 		MSG message{ };
 
 		// Keep queue order for raw movement, buttons and wheel, with room for high-rate mice.

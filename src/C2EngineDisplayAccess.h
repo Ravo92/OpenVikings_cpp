@@ -24,6 +24,10 @@ namespace NC2E2
 	const void* EngineMap_GetConstMapMicroPointPtr(std::int16_t x, std::int16_t y);
 	const void* Engine2d_EntryPoint_GetPatternDataPtr(std::uint32_t type);
 	const void* Engine2d_EntryPoint_GetLandscapeDataPtr(std::uint32_t type);
+
+	bool Display_PreloadGroundCaches(const char* stage);
+	bool Display_DrawCachedGround(void* display, int worldX, int worldY, NXBasics::CBitmap* bitmap);
+	void Display_InvalidateStatic(void* display, const char* reason, const std::int16_t* rectangle = nullptr);
 	void DE_Highlighting_SetState(void* display, bool enabled);
 	std::uint32_t DE_Hightlighting_GetHighlightBrightness(const void* display, const void* point);
 	std::int32_t DED_MapHeightToPixelHeight(const void* description, std::int16_t height);

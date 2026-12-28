@@ -17,9 +17,12 @@
 #include <d3d11.h>
 #include "gTerrainShaderCS.h"
 #include "gTerrainShaderCSTriangle.h"
+#include "gTerrainShaderCSBatch.h"
+#include "gTerrainShaderCSTriangleBatch.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <new>
 #include <unordered_map>
@@ -52,6 +55,7 @@ namespace NRemaster::Rendering
 			std::uint32_t baseRow, mode, maxWidth;
 			NXBasics::SRectangle dirty;
 			bool triangle, middleOnLeft;
+			std::uint32_t lights[3]{ };
 
 			void Replay(NXBasics::CBitmap* destination, const std::vector<SScanline>& rows) const
 			{
@@ -103,6 +107,8 @@ namespace NRemaster::Rendering
 			ID3D11ShaderResourceView* inputs[4];
 			UINT groupsX;
 			ID3D11ComputeShader* kernel;
+			UINT layer = 0;
+			UINT count = 1;
 		};
 
 		struct SReplay
@@ -114,11 +120,18 @@ namespace NRemaster::Rendering
 		static_assert(sizeof(SConstants) == 160);
 		ComPtr<ID3D11Device> device;
 		ComPtr<ID3D11DeviceContext> context;
-		ComPtr<ID3D11ComputeShader> shader, triangleShader;
+		ComPtr<ID3D11ComputeShader> shader, triangleShader, batchShader, triangleBatchShader;
 		ComPtr<ID3D11Buffer> constants;
 		ComPtr<ID3D11Buffer> scanlineBuffer;
 		ComPtr<ID3D11ShaderResourceView> scanlineView;
 		UINT scanlineCapacity = 0;
+		ComPtr<ID3D11Buffer> commandBuffer;
+		ComPtr<ID3D11ShaderResourceView> commandView;
+		UINT commandCapacity = 0;
+		std::vector<UINT> tileLayers, order;
+		std::vector<SConstants> batchData;
+		std::vector<SDispatch> batches;
+		bool batching = true;
 		std::unordered_map<const void*, SCachedInput> cachedInputs;
 		std::uint64_t inputUse = 0;
 		CBitmapRenderer* bitmaps = nullptr;
@@ -129,9 +142,147 @@ namespace NRemaster::Rendering
 		bool gpuRows = true, reuseInputs = true, scanlineGrowthFailed = false;
 		ULONGLONG summaryStart = 0, renderMilliseconds = 0;
 		std::uint64_t completedPasses = 0, completedCommands = 0;
-		std::uint64_t triangles = 0, rasterRows = 0;
+		std::uint64_t triangles = 0, rasterRows = 0, maskedTriangles = 0;
 		std::uint64_t scanlineUpdates = 0, scanlineAllocations = 0, immutableScanlines = 0, scanlineBytes = 0;
 		std::uint64_t assetHits = 0, assetUploads = 0, assetUploadBytes = 0, assetEvictions = 0;
+
+		struct STerrainTiming
+		{
+			ComPtr<ID3D11Query> disjoint, start, finish;
+			std::uint64_t frame = 0, dispatches = 0, uploads = 0, bytes = 0;
+			std::uint64_t commands = 0, batchedCommands = 0, largestBatch = 0;
+			NXBasics::SRectangle view{ 0, 0, 0, 0 };
+			const char* layer = nullptr;
+			bool strip = false;
+		};
+
+		const char* passLayer = nullptr;
+		std::vector<STerrainTiming> timings;
+		bool timingAvailable = true;
+		std::size_t pendingTimings = 0;
+
+		void DisableTiming(HRESULT status)
+		{
+			timingAvailable = false;
+			pendingTimings = 0;
+			Logging::Event(Logging::ECategory::Renderer, "terrain_timing_unavailable", "revision=47 HRESULT=0x%08X", static_cast<unsigned>(status));
+		}
+
+		STerrainTiming* BeginTiming(const NXBasics::SRectangle& view, const std::vector<SDispatch>& submitted, std::uint64_t uploads, std::uint64_t bytes)
+		{
+			const auto frame = CurrentProfileFrame();
+
+			if (!frame || !timingAvailable)
+				return nullptr;
+
+			auto sample = std::find_if(timings.begin(), timings.end(), [](const STerrainTiming& timing)
+			                           {
+
+				                           return !timing.frame;
+			                           });
+
+			if (sample == timings.end())
+			{
+				try
+				{
+					timings.emplace_back();
+				}
+				catch (const std::bad_alloc&)
+				{
+					DisableTiming(E_OUTOFMEMORY);
+
+					return nullptr;
+				}
+
+				sample = timings.end() - 1;
+				D3D11_QUERY_DESC query{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+				auto result = device->CreateQuery(&query, &sample->disjoint);
+				query.Query = D3D11_QUERY_TIMESTAMP;
+
+				if (SUCCEEDED(result))
+					result = device->CreateQuery(&query, &sample->start);
+
+				if (SUCCEEDED(result))
+					result = device->CreateQuery(&query, &sample->finish);
+
+				if (FAILED(result))
+				{
+					DisableTiming(result);
+
+					return nullptr;
+				}
+			}
+
+			sample->frame = frame;
+			sample->layer = passLayer;
+			sample->view = view;
+			sample->strip = IsNarrowPass(view);
+			sample->commands = commands.size();
+			sample->dispatches = submitted.size();
+			sample->batchedCommands = 0;
+			sample->largestBatch = 0;
+
+			if (submitted.size() == commands.size())
+			{
+				sample->largestBatch = 1;
+			}
+			else
+			{
+				for (const auto& dispatch : submitted)
+				{
+					if (dispatch.count > 1)
+						sample->batchedCommands += dispatch.count;
+
+					sample->largestBatch = (std::max<std::uint64_t>)(sample->largestBatch, dispatch.count);
+				}
+			}
+
+			sample->uploads = uploads;
+			sample->bytes = bytes;
+			++pendingTimings;
+			context->Begin(sample->disjoint.Get());
+			context->End(sample->start.Get());
+
+			return &*sample;
+		}
+
+		void PollTimings()
+		{
+			if (!pendingTimings)
+				return;
+
+			for (auto& sample : timings)
+			{
+				if (!sample.frame)
+					continue;
+
+				D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{ };
+				UINT64 start = 0, finish = 0;
+				auto result = context->GetData(sample.disjoint.Get(), &clock, sizeof(clock), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+
+				if (result == S_OK)
+					result = context->GetData(sample.start.Get(), &start, sizeof(start), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+
+				if (result == S_OK)
+					result = context->GetData(sample.finish.Get(), &finish, sizeof(finish), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+
+				if (result == S_FALSE)
+					continue;
+
+				if (FAILED(result))
+				{
+					DisableTiming(result);
+
+					return;
+				}
+
+				const bool valid = !clock.Disjoint && clock.Frequency && finish >= start;
+				const double milliseconds = valid ? 1000.0 * static_cast<double>(finish - start) / static_cast<double>(clock.Frequency) : -1.0;
+				Logging::Event(Logging::ECategory::Renderer, "terrain_gpu_profile", "revision=47 frame=%llu observed_frame=%llu bitmap_x=%d bitmap_y=%d width=%d height=%d narrow=%u commands=%llu dispatches=%llu batched_commands=%llu largest_batch=%llu asset_uploads=%llu asset_bytes=%llu gpu_ms=%.5f layer=%s", sample.frame, CurrentProfileFrame(), sample.view.x, sample.view.y, sample.view.width, sample.view.height, static_cast<unsigned>(sample.strip), sample.commands, sample.dispatches, sample.batchedCommands, sample.largestBatch, sample.uploads, sample.bytes, milliseconds, sample.layer);
+				sample.frame = 0;
+				--pendingTimings;
+			}
+		}
 
 		bool Initialize()
 		{
@@ -149,7 +300,21 @@ namespace NRemaster::Rendering
 			if (!Check(device->CreateComputeShader(gTerrainShaderCS, sizeof(gTerrainShaderCS), nullptr, &shader), "shader"))
 				return false;
 
-			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "revision=38 feature_level=0x%X gpu_rows=%u reuse_inputs=%u", static_cast<unsigned>(device->GetFeatureLevel()), static_cast<unsigned>(gpuRows), static_cast<unsigned>(reuseInputs));
+			if (batching)
+			{
+				auto result = device->CreateComputeShader(gTerrainShaderCSBatch, sizeof(gTerrainShaderCSBatch), nullptr, &batchShader);
+
+				if (SUCCEEDED(result))
+					result = device->CreateComputeShader(gTerrainShaderCSTriangleBatch, sizeof(gTerrainShaderCSTriangleBatch), nullptr, &triangleBatchShader);
+
+				if (FAILED(result))
+				{
+					batching = false;
+					Logging::Event(Logging::ECategory::Renderer, "terrain_batch_unavailable", "revision=47 HRESULT=0x%08X; using individual GPU dispatches", static_cast<unsigned>(result));
+				}
+			}
+
+			Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_ready", "revision=47 feature_level=0x%X gpu_rows=%u reuse_inputs=%u batching=%u", static_cast<unsigned>(device->GetFeatureLevel()), static_cast<unsigned>(gpuRows), static_cast<unsigned>(reuseInputs), static_cast<unsigned>(batching));
 
 			return true;
 		}
@@ -224,7 +389,7 @@ namespace NRemaster::Rendering
 					else
 					{
 						scanlineGrowthFailed = true;
-						Logging::Event(Logging::ECategory::Renderer, "terrain_scanline_reuse_unavailable", "revision=38 requested_bytes=%u; using immutable inputs for larger passes", capacity);
+						Logging::Event(Logging::ECategory::Renderer, "terrain_scanline_reuse_unavailable", "revision=47 requested_bytes=%u; using immutable inputs for larger passes", capacity);
 					}
 				}
 
@@ -338,6 +503,125 @@ namespace NRemaster::Rendering
 			return false;
 		}
 
+		static constexpr UINT SchedulingTile = 8;
+
+		static bool IsNarrowPass(const NXBasics::SRectangle& view)
+		{
+			// At most two tiles on one axis. The revision 44 menu strips saved
+			// less than five percent of dispatches with sorting and staging.
+			constexpr int extent = 2 * static_cast<int>(SchedulingTile);
+
+			return view.width <= extent || view.height <= extent;
+		}
+
+		// All writes, including alpha reads, stay inside the submitted half-open bounds.
+		// Each touched tile advances to a later layer. Only disjoint commands may share
+		// a layer, so regrouping by material cannot reorder writes to the same pixel.
+		bool PrepareBatches(std::vector<SDispatch>& dispatches)
+		{
+			constexpr UINT stride = sizeof(SConstants);
+			const UINT limit = bitmaps->BufferElements(stride);
+
+			constexpr UINT tile = SchedulingTile;
+
+			if (!batching || IsNarrowPass(bitmap->GetRectangle()) || dispatches.size() < 2 || dispatches.size() > limit)
+				return false;
+
+			const UINT columns = (bitmap->GetRectangle().width + tile - 1) / tile;
+			const UINT lines = (bitmap->GetRectangle().height + tile - 1) / tile;
+			tileLayers.assign(columns * lines, 0);
+			order.resize(dispatches.size());
+
+			for (UINT i = 0; i < dispatches.size(); ++i)
+			{
+				const auto& bounds = commands[i].dirty;
+
+				if (bounds.x < 0 || bounds.y < 0 || bounds.width <= 0 || bounds.height <= 0 || bounds.width > bitmap->GetRectangle().width - bounds.x || bounds.height > bitmap->GetRectangle().height - bounds.y)
+					return false;
+
+				const UINT left = bounds.x / tile, right = (bounds.x + bounds.width + tile - 1) / tile;
+				const UINT top = bounds.y / tile, bottom = (bounds.y + bounds.height + tile - 1) / tile;
+				UINT layer = 0;
+
+				for (UINT y = top; y < bottom; ++y)
+				{
+					const auto* row = tileLayers.data() + y * columns;
+					layer = (std::max)(layer, *std::max_element(row + left, row + right));
+				}
+
+				for (UINT y = top; y < bottom; ++y)
+				{
+					auto* row = tileLayers.data() + y * columns;
+					std::fill(row + left, row + right, layer + 1);
+				}
+
+				order[i] = i;
+				dispatches[i].layer = layer;
+			}
+
+			const auto earlier = [&](UINT a, UINT b)
+			{
+				const auto& left = dispatches[a];
+				const auto& right = dispatches[b];
+
+				if (left.layer != right.layer)
+					return left.layer < right.layer;
+
+				if (left.kernel != right.kernel)
+					return std::less<ID3D11ComputeShader*>{ }(left.kernel, right.kernel);
+
+				return std::lexicographical_compare(left.inputs + 1, left.inputs + 4, right.inputs + 1, right.inputs + 4, std::less<ID3D11ShaderResourceView*>{ });
+			};
+			std::sort(order.begin(), order.end(), earlier);
+			batches.clear();
+			batchData.clear();
+
+			for (const UINT index : order)
+			{
+				const auto& draw = dispatches[index];
+
+				if (batches.empty() || batches.back().count == D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION || batches.back().layer != draw.layer || batches.back().kernel != draw.kernel || !std::equal(draw.inputs, draw.inputs + 4, batches.back().inputs))
+				{
+					batches.push_back(draw);
+					continue;
+				}
+
+				auto& batch = batches.back();
+
+				if (batch.count == 1)
+				{
+					batchData.push_back(batch.constants);
+					// Only the batched kernel interprets b0.x as a command offset.
+					batch.constants.baseRow = static_cast<UINT>(batchData.size() - 1);
+				}
+
+				batchData.push_back(draw.constants);
+				++batch.count;
+				batch.groupsX = (std::max)(batch.groupsX, draw.groupsX);
+				batch.constants.rowCount = (std::max)(batch.constants.rowCount, draw.constants.rowCount);
+			}
+
+			if (batchData.empty())
+				return false;
+
+			if (commandCapacity < batchData.size())
+			{
+				const UINT capacity = (std::min)(limit, (std::max)(static_cast<UINT>(batchData.size()), commandCapacity * 2));
+				auto view = MakeInput(nullptr, capacity * stride, DXGI_FORMAT_UNKNOWN, stride, &commandBuffer);
+
+				if (!view)
+					return false;
+
+				commandView = std::move(view);
+				commandCapacity = capacity;
+			}
+
+			const D3D11_BOX area{ 0, 0, 0, static_cast<UINT>(batchData.size()) * stride, 1, 1 };
+			context->UpdateSubresource(commandBuffer.Get(), 0, &area, batchData.data(), 0, 0);
+
+			return true;
+		}
+
 		bool Render()
 		{
 			SBitmapTarget target;
@@ -349,6 +633,8 @@ namespace NRemaster::Rendering
 				return false;
 
 			CFramePhaseScope inputProfile(EFramePhase::TerrainInputs);
+			const auto uploadsBefore = assetUploads;
+			const auto bytesBefore = assetUploadBytes;
 			ComPtr<ID3D11ShaderResourceView> scanlines;
 
 			if (!rows.empty())
@@ -431,6 +717,19 @@ namespace NRemaster::Rendering
 						return false;
 
 					std::memcpy(data.vertices, command.shader.vertices, sizeof(data.vertices));
+
+					if (command.lights[0])
+					{
+						const bool minimumLight = (command.mode & 4) && (data.vertices[0].brightness || data.vertices[1].brightness || data.vertices[2].brightness);
+
+						for (unsigned vertex = 0; vertex < 3; ++vertex)
+						{
+							data.vertices[vertex].brightness = static_cast<int>(command.lights[vertex] | (minimumLight ? 0x800u : 0u));
+						}
+
+						++maskedTriangles;
+					}
+
 					++triangleCount;
 					rowCount += data.rowCount;
 				}
@@ -451,12 +750,27 @@ namespace NRemaster::Rendering
 				}
 			};
 
+			bool grouped = false;
+
+			try
+			{
+				grouped = PrepareBatches(dispatches);
+			}
+			catch (const std::bad_alloc&)
+			{
+				// Optional scheduling storage. The original GPU commands remain intact.
+			}
+
+			const auto& submitted = grouped ? batches : dispatches;
 			inputProfile.End();
 
 			if (!bitmaps->Commit(target, dirty, std::move(software), info))
 				return false;
 
 			CFramePhaseScope submitProfile(EFramePhase::TerrainSubmit);
+			// Limit the disjoint interval to terrain submission. Sprite queries
+			// and journal checkpoints must stay outside this interval.
+			auto* timing = BeginTiming(target.view, submitted, assetUploads - uploadsBefore, assetUploadBytes - bytesBefore);
 			ID3D11ShaderResourceView* empty = nullptr;
 			context->PSSetShaderResources(0, 1, &empty);
 			ID3D11ComputeShader* active = nullptr;
@@ -466,11 +780,19 @@ namespace NRemaster::Rendering
 			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 			context->CSSetConstantBuffers(0, 1, &constantBuffer);
 
-			for (const auto& dispatch : dispatches)
+			if (grouped)
+				context->CSSetShaderResources(4, 1, commandView.GetAddressOf());
+
+			for (const auto& dispatch : submitted)
 			{
-				if (active != dispatch.kernel)
+				auto* kernel = dispatch.kernel;
+
+				if (dispatch.count > 1)
+					kernel = kernel == triangleShader.Get() ? triangleBatchShader.Get() : batchShader.Get();
+
+				if (active != kernel)
 				{
-					active = dispatch.kernel;
+					active = kernel;
 					context->CSSetShader(active, nullptr, 0);
 				}
 
@@ -482,7 +804,13 @@ namespace NRemaster::Rendering
 					context->CSSetShaderResources(0, 4, boundInputs);
 				}
 
-				context->Dispatch(dispatch.groupsX, dispatch.constants.rowCount, 1);
+				context->Dispatch(dispatch.groupsX, dispatch.constants.rowCount, dispatch.count);
+			}
+
+			if (timing)
+			{
+				context->End(timing->finish.Get());
+				context->End(timing->disjoint.Get());
 			}
 
 			triangles += triangleCount;
@@ -496,10 +824,10 @@ namespace NRemaster::Rendering
 
 		void Unbind()
 		{
-			ID3D11ShaderResourceView* empty[4]{ };
+			ID3D11ShaderResourceView* empty[5]{ };
 			ID3D11UnorderedAccessView* noOutput = nullptr;
 			ID3D11Buffer* noConstants = nullptr;
-			context->CSSetShaderResources(0, 4, empty);
+			context->CSSetShaderResources(0, 5, empty);
 			context->CSSetUnorderedAccessViews(0, 1, &noOutput, nullptr);
 			context->CSSetConstantBuffers(0, 1, &noConstants);
 			context->CSSetShader(nullptr, nullptr, 0);
@@ -526,17 +854,24 @@ namespace NRemaster::Rendering
 		mState->device = device;
 		mState->context = context;
 		auto* properties = NMasterPropertyManager::CPropertyManager::sTheObjectPtr;
+		mState->batching = properties == nullptr || properties->Property_GetIntegerValue("gfx_terrain_single_dispatch") == 0;
 		mState->gpuRows = properties == nullptr || properties->Property_GetIntegerValue("gfx_terrain_cpu_rows") == 0;
 		mState->reuseInputs = properties == nullptr || properties->Property_GetIntegerValue("gfx_terrain_immutable_inputs") == 0;
 	}
 
 	CTerrainRenderer::~CTerrainRenderer() = default;
 
-	bool CTerrainRenderer::Begin(NXBasics::CBitmap* bitmap, CBitmapRenderer& bitmaps)
+	bool CTerrainRenderer::IsUsable() const
+	{
+
+		return !mState->disabled && mState->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0;
+	}
+
+	bool CTerrainRenderer::Begin(NXBasics::CBitmap* bitmap, CBitmapRenderer& bitmaps, const char* layer)
 	{
 		const auto& rectangle = bitmap->GetRectangle();
 
-		if (mState->disabled || !bitmaps.IsUsable() || mState->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || rectangle.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || rectangle.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || bitmap->GetDepth() != 2 || bitmap->GetBytesPerPixel() != 4 || bitmap->GetStorageAddress() == nullptr)
+		if (!IsUsable() || !bitmaps.IsUsable() || rectangle.x != 0 || rectangle.y != 0 || rectangle.width <= 0 || rectangle.height <= 0 || rectangle.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || rectangle.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || bitmap->GetDepth() != 2 || bitmap->GetBytesPerPixel() != 4 || bitmap->GetStorageAddress() == nullptr)
 			return false;
 
 		// If the optional kernel is unavailable, submit CPU rows to the original GPU pixel path.
@@ -548,10 +883,11 @@ namespace NRemaster::Rendering
 			if (FAILED(result))
 			{
 				mState->gpuRows = false;
-				Logging::Event(Logging::ECategory::Renderer, "terrain_gpu_rows_unavailable", "revision=38 HRESULT=0x%08X", static_cast<unsigned>(result));
+				Logging::Event(Logging::ECategory::Renderer, "terrain_gpu_rows_unavailable", "revision=47 HRESULT=0x%08X", static_cast<unsigned>(result));
 			}
 		}
 
+		mState->passLayer = layer;
 		mState->bitmap = bitmap;
 		mState->bitmaps = &bitmaps;
 		bitmaps.BeginPass();
@@ -561,7 +897,7 @@ namespace NRemaster::Rendering
 		return true;
 	}
 
-	bool CTerrainRenderer::Submit(const CGouraudShader& shader, const SScanline* rows, std::uint32_t mode, bool middleOnLeft)
+	bool CTerrainRenderer::Submit(const CGouraudShader& shader, const SScanline* rows, std::uint32_t mode, bool middleOnLeft, const std::uint32_t* lights)
 	{
 		if (shader.height <= shader.skipRows)
 			return true;
@@ -636,6 +972,10 @@ namespace NRemaster::Rendering
 		try
 		{
 			SState::SCommand command{ shader, static_cast<UINT>(mState->rows.size()), mode, maxWidth, { left, shader.firstY + shader.skipRows, right - left, shader.height - shader.skipRows }, rows == nullptr, middleOnLeft };
+
+			if (lights)
+				std::copy_n(lights, 3, command.lights);
+
 			command.shader.firstY += shader.skipRows;
 			command.shader.height -= shader.skipRows;
 			command.shader.skipRows = 0;
@@ -653,6 +993,11 @@ namespace NRemaster::Rendering
 		}
 
 		return true;
+	}
+
+	void CTerrainRenderer::PollTimings()
+	{
+		mState->PollTimings();
 	}
 
 	void CTerrainRenderer::End()
@@ -697,8 +1042,8 @@ namespace NRemaster::Rendering
 			if (finished - mState->summaryStart >= 5000)
 			{
 				Logging::Event(Logging::ECategory::Renderer, "terrain_hardware_summary", "passes=%llu commands=%llu submit_ms=%llu elapsed_ms=%llu", static_cast<unsigned long long>(mState->completedPasses), static_cast<unsigned long long>(mState->completedCommands), static_cast<unsigned long long>(mState->renderMilliseconds), static_cast<unsigned long long>(finished - mState->summaryStart));
-				Logging::Event(Logging::ECategory::Renderer, "terrain_input_summary", "revision=38 reuse_inputs=%u scanline_updates=%llu scanline_allocations=%llu immutable_scanlines=%llu scanline_bytes=%llu scanline_capacity_bytes=%u asset_hits=%llu asset_uploads=%llu asset_upload_bytes=%llu asset_evictions=%llu retained_inputs=%zu gpu_triangles=%llu gpu_rows=%llu", static_cast<unsigned>(mState->reuseInputs), static_cast<unsigned long long>(mState->scanlineUpdates), static_cast<unsigned long long>(mState->scanlineAllocations), static_cast<unsigned long long>(mState->immutableScanlines), static_cast<unsigned long long>(mState->scanlineBytes), mState->scanlineCapacity, static_cast<unsigned long long>(mState->assetHits), static_cast<unsigned long long>(mState->assetUploads), static_cast<unsigned long long>(mState->assetUploadBytes), static_cast<unsigned long long>(mState->assetEvictions), mState->cachedInputs.size(), static_cast<unsigned long long>(mState->triangles), static_cast<unsigned long long>(mState->rasterRows));
-				mState->triangles = mState->rasterRows = 0;
+				Logging::Event(Logging::ECategory::Renderer, "terrain_input_summary", "revision=47 reuse_inputs=%u scanline_updates=%llu scanline_allocations=%llu immutable_scanlines=%llu scanline_bytes=%llu scanline_capacity_bytes=%u asset_hits=%llu asset_uploads=%llu asset_upload_bytes=%llu asset_evictions=%llu retained_inputs=%zu gpu_triangles=%llu gpu_rows=%llu masked_triangles=%llu", static_cast<unsigned>(mState->reuseInputs), static_cast<unsigned long long>(mState->scanlineUpdates), static_cast<unsigned long long>(mState->scanlineAllocations), static_cast<unsigned long long>(mState->immutableScanlines), static_cast<unsigned long long>(mState->scanlineBytes), mState->scanlineCapacity, static_cast<unsigned long long>(mState->assetHits), static_cast<unsigned long long>(mState->assetUploads), static_cast<unsigned long long>(mState->assetUploadBytes), static_cast<unsigned long long>(mState->assetEvictions), mState->cachedInputs.size(), static_cast<unsigned long long>(mState->triangles), static_cast<unsigned long long>(mState->rasterRows), static_cast<unsigned long long>(mState->maskedTriangles));
+				mState->triangles = mState->rasterRows = mState->maskedTriangles = 0;
 				mState->scanlineUpdates = mState->scanlineAllocations = mState->immutableScanlines = mState->scanlineBytes = 0;
 				mState->assetHits = mState->assetUploads = mState->assetUploadBytes = mState->assetEvictions = 0;
 				mState->summaryStart = finished;
@@ -720,6 +1065,14 @@ namespace NRemaster::Rendering
 		sorted.vertices[1] = b;
 		sorted.vertices[2] = c;
 
+		if (const auto* mask = STerrainLightMask::current;
+		    mask && mask->vertices[0])
+		{
+			const std::uint32_t lights[]{ mask->vertices[&a - shader.vertices], mask->vertices[&b - shader.vertices], mask->vertices[&c - shader.vertices] };
+
+			return gActiveTerrain->Submit(sorted, nullptr, mode, middleOnLeft, lights);
+		}
+
 		return gActiveTerrain->Submit(sorted, nullptr, mode, middleOnLeft);
 	}
 
@@ -729,7 +1082,7 @@ namespace NRemaster::Rendering
 		return gActiveTerrain != nullptr && gActiveTerrain->Submit(shader, rows, mode);
 	}
 
-	CTerrainPass::CTerrainPass(NXBasics::CBitmap* bitmap)
+	CTerrainPass::CTerrainPass(NXBasics::CBitmap* bitmap, const char* layer)
 	{
 		if (gActiveTerrain != nullptr || !IsHardwareRendererSelected())
 			return;
@@ -754,7 +1107,7 @@ namespace NRemaster::Rendering
 		sprites->Flush("terrain_order");
 		mRenderer = display->GetTerrainRenderer();
 
-		if (mRenderer != nullptr && mRenderer->Begin(bitmap, sprites->Bitmaps()))
+		if (mRenderer != nullptr && mRenderer->Begin(bitmap, sprites->Bitmaps(), layer))
 		{
 			gActiveTerrain = mRenderer;
 		}

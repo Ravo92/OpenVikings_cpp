@@ -116,6 +116,12 @@ namespace NRemaster::ChestDiagnostics
 		LogMapState("chest_open_end", &trace.point, transitionResult, Read<std::uint32_t>(point, NC2Layout::MapCoordinatePairOffset::Coordinates) == trace.point);
 	}
 
+	bool TrackingDraws() noexcept
+	{
+
+		return Logging::Enabled(Logging::ECategory::Renderer) && Trace().active;
+	}
+
 	void ObserveDraw(const void* display, const void* point, bool staticPart, bool backgroundPart, bool submitted) noexcept
 	{
 		auto& trace = Trace();

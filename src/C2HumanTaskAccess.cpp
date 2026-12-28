@@ -41,6 +41,7 @@
 #include "C2StaticActorTypeDataAccess.h"
 #include "C2UserMessageAccess.h"
 #include "C2VehicleAccess.h"
+#include "RendererFrameProfile.h"
 #include "SwitchIdentifiers.h"
 #include "XNumericConstants.h"
 
@@ -1221,10 +1222,16 @@ namespace NC2Logic
 	// interruptibility and entering the task machine in the same game tick.
 	void Human_AI_DoUpdateAI(void* human)
 	{
-		Human_CurrentTask_DoPerform(human);
+		{
+			NRemaster::Rendering::CHumanAiScope perform(NRemaster::Rendering::EHumanAiPhase::Perform, human);
+			Human_CurrentTask_DoPerform(human);
+		}
 
 		if (Human_l_IsAtomicInterruptable(human))
+		{
+			NRemaster::Rendering::CHumanAiScope machine(NRemaster::Rendering::EHumanAiPhase::Machine, human);
 			Human_AI_DoUpdateTaskMachine(human);
+		}
 	}
 
 	// Original function: FUN_00463362; native transitions continue until an active task is reached.
@@ -1276,14 +1283,17 @@ namespace NC2Logic
 
 			if (status == 0)
 			{
+				NRemaster::Rendering::CHumanAiScope transition(NRemaster::Rendering::EHumanAiPhase::Start, human);
 				Human_CurrentTask_DoStartUp(human);
 			}
 			else if (status == 2)
 			{
+				NRemaster::Rendering::CHumanAiScope transition(NRemaster::Rendering::EHumanAiPhase::Finish, human);
 				Human_CurrentTask_DoFinish(human);
 			}
 			else if (status == 3)
 			{
+				NRemaster::Rendering::CHumanAiScope transition(NRemaster::Rendering::EHumanAiPhase::Failure, human);
 				Human_CurrentTask_DoFailure(human);
 			}
 		}

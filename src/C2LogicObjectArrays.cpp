@@ -1,6 +1,7 @@
 #include "C2CallbackManager.h"
 #include "C2ChecksumTools.h"
 #include "C2DataIds.h"
+#include "C2HumanJobAccess.h"
 #include "C2IoHelper.h"
 #include "C2LifetimeAccess.h"
 #include "C2LogicLifetimeGlobals.h"
@@ -263,6 +264,23 @@ namespace NC2Logic
 		std::memset(T::mStaticVars, 0, allocationSize);
 
 		array->IO_InitAndLoadArray(T::mStaticVars, io, ArrayTool_IsObjectAllocated, nullptr, nullptr, nullptr);
+
+		if constexpr (std::is_same_v<T, CHumanArray>)
+		{
+			// Earlier debug builds persisted the scout radius in the human record.
+			// Correct just that value before publishing the array. Keep explored terrain.
+
+			if (array->mInitialized && array->mElementSize == T::ElementSize)
+			{
+				for (std::uint32_t index = 0; index < capacity; ++index)
+				{
+					auto* human = T::mStaticVars + static_cast<std::size_t>(index) * T::ElementSize;
+
+					if (ArrayTool_IsObjectAllocated(human) && Human_IsJobScout(human) && NC2Lifetime::Read<std::uint32_t>(human, NC2Layout::HumanOffset::ExplorationRadius) == 500u)
+						NC2Lifetime::Write(human, NC2Layout::HumanOffset::ExplorationRadius, ScoutExplorationRadius);
+				}
+			}
+		}
 
 		CCallbackManager::sTheObjectPtr->ExecuteCallback(T::CallbackType, true, static_cast<std::uint32_t>(array->mCapacity), 0, 0);
 	}
